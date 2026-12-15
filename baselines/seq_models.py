@@ -100,3 +100,60 @@ class GatedDeltaLM(_LMBase):
 
     def state_floats(self):
         return self._state
+
+
+# ---------------------------------------------------------------------- #
+# Transformer (GPT-style, pre-norm, RoPE, SwiGLU, causal SDPA)            #
+# ---------------------------------------------------------------------- #
+
+def _rope(x, base=10000.0):
+    """x: [B, H, T, D] → rotary-embedded x (no learned positions → can extrapolate)."""
+    B, H, T, D = x.shape
+    half = D // 2
+    freq = base ** (-torch.arange(half, device=x.device, dtype=x.dtype) / half)
+    ang = torch.arange(T, device=x.device, dtype=x.dtype)[:, None] * freq[None]
+    cos, sin = ang.cos(), ang.sin()
+    x1, x2 = x[..., :half], x[..., half:]
+    return torch.cat([x1 * cos - x2 * sin, x1 * sin + x2 * cos], -1)
+
+
+class TransformerBlock(nn.Module):
+    def __init__(self, d_model, heads, mlp_mult=8 / 3):
+        super().__init__()
+        self.h = heads
+        self.n1 = nn.LayerNorm(d_model)
+        self.qkv = nn.Linear(d_model, 3 * d_model, bias=False)
+        self.o = nn.Linear(d_model, d_model, bias=False)
+        self.n2 = nn.LayerNorm(d_model)
+        hid = int(mlp_mult * d_model)
+        self.w12 = nn.Linear(d_model, 2 * hid, bias=False)
+        self.w3 = nn.Linear(hid, d_model, bias=False)
+        nn.init.normal_(self.o.weight, std=0.02 / math.sqrt(2))
+        nn.init.normal_(self.w3.weight, std=0.02 / math.sqrt(2))
+
+    def forward(self, x):
+        B, T, D = x.shape
+        q, k, v = self.qkv(self.n1(x)).view(B, T, 3, self.h, D // self.h).permute(2, 0, 3, 1, 4)
+        q, k = _rope(q), _rope(k)
+        a = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        x = x + self.o(a.transpose(1, 2).reshape(B, T, D))
+        a, b = self.w12(self.n2(x)).chunk(2, -1)
+        return x + self.w3(F.silu(a) * b)
+
+
+class TransformerLM(_LMBase):
+    """KV cache grows with context: state_floats reported per token of context."""
+
+    def __init__(self, vocab_size, d_model=128, n_layers=2, heads=4):
+        super().__init__(vocab_size, d_model)
+        self.blocks = nn.ModuleList([TransformerBlock(d_model, heads) for _ in range(n_layers)])
+        self._state = 2 * n_layers * d_model     # per context token
+
+    def forward(self, tokens, **_):
+        h = self.embed(tokens)
+        for b in self.blocks:
+            h = b(h)
+        return {"logits": self.head(self.norm_f(h))}
+
+    def state_floats(self):
+        return f"{self._state}/token"

@@ -13,7 +13,8 @@ import torch
 import torch.nn.functional as F
 
 from prism.unified import PRISMU
-from baselines.seq_models import MambaLM, GatedDeltaLM
+from baselines.seq_models import MambaLM, GatedDeltaLM, TransformerLM
+from prism.train_utils import GraphedTrainer
 from stage20_gpu_scaleup import load_enwik8_split
 
 
@@ -35,38 +36,9 @@ def build(name, cfg):
         return GatedDeltaLM(V, cfg.gdn_d, cfg.layers, cfg.heads, cfg.d_head)
     if name == "mamba":
         return MambaLM(V, cfg.mamba_d, cfg.layers)
+    if name == "transformer":
+        return TransformerLM(V, cfg.tf_d, cfg.layers, heads=cfg.heads)
     raise ValueError(name)
-
-
-class _Logits(torch.nn.Module):
-    def __init__(self, m, K):
-        super().__init__()
-        self.m, self.K = m, K
-
-    def forward(self, tokens):
-        kw = {} if self.K is None else {"K": self.K}
-        return self.m(tokens, **kw)["logits"]
-
-
-class GraphedTrainer:
-    """Whole forward+backward as one CUDA graph per thinking budget K (static shapes).
-
-    Removes the kernel-launch bottleneck of token-sequential models. Applied to
-    every model alike (baselines get a single graph with K=None).
-    """
-
-    def __init__(self, model, example):
-        self.model = model
-        self.graphs = {}
-        self.example = example
-        self.is_prism = isinstance(model, PRISMU)
-
-    def __call__(self, tokens):
-        K = self.model.sample_K() if self.is_prism else None
-        if K not in self.graphs:
-            self.graphs[K] = torch.cuda.make_graphed_callables(
-                _Logits(self.model, K), (self.example,), num_warmup_iters=3)
-        return self.graphs[K](tokens)
 
 
 def batches(data, B, T, gen):
@@ -113,11 +85,11 @@ def main():
     p.add_argument("--K", type=int, default=4)
     p.add_argument("--gdn_d", type=int, default=0)
     p.add_argument("--mamba_d", type=int, default=0)
+    p.add_argument("--tf_d", type=int, default=0)
     p.add_argument("--k_sweep", default="0,1,2,4,8")
     p.add_argument("--data_dir", default="")
     p.add_argument("--out", default="results_lm.json")
     p.add_argument("--no_graph", action="store_true")
-    p.add_argument("--no_compile", action="store_true")
     p.add_argument("--smoke", action="store_true")
     cfg = p.parse_args()
     if cfg.smoke:
@@ -139,7 +111,8 @@ def main():
 
     target = build("prismu", cfg).num_params()
     for key, cls in (("gdn_d", lambda d: GatedDeltaLM(256, d, cfg.layers, cfg.heads, cfg.d_head)),
-                     ("mamba_d", lambda d: MambaLM(256, d, cfg.layers))):
+                     ("mamba_d", lambda d: MambaLM(256, d, cfg.layers)),
+                     ("tf_d", lambda d: TransformerLM(256, d, cfg.layers, heads=cfg.heads))):
         if getattr(cfg, key) == 0:
             setattr(cfg, key, min(range(32, 1025, 8), key=lambda d: abs(cls(d).num_params() - target)))
 
@@ -148,14 +121,9 @@ def main():
         torch.manual_seed(0)
         gen = torch.Generator().manual_seed(0)
         model = build(name, cfg).to(device)
-        if isinstance(model, PRISMU) and device.type == "cuda" and not cfg.no_compile:
-            for l in model.layers:
-                l.use_compile = True
-        trainer = None
-        if device.type == "cuda" and not cfg.no_graph:
-            model.train()
-            trainer = GraphedTrainer(model, torch.zeros(cfg.batch_size, cfg.block,
-                                                         dtype=torch.long, device=device))
+        model.train()
+        trainer = (GraphedTrainer(model, (cfg.batch_size, cfg.block), device)
+                   if device.type == "cuda" and not cfg.no_graph else None)
         opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=0.01, betas=(0.9, 0.95))
         sch = torch.optim.lr_scheduler.OneCycleLR(opt, cfg.lr, total_steps=cfg.steps, pct_start=0.05)
         st = model.state_floats() if hasattr(model, "state_floats") else None

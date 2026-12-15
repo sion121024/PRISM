@@ -21,7 +21,8 @@ import torch
 import torch.nn.functional as F
 
 from prism.unified import PRISMU
-from baselines.seq_models import MambaLM, GatedDeltaLM
+from baselines.seq_models import MambaLM, GatedDeltaLM, TransformerLM
+from prism.train_utils import GraphedTrainer
 from tasks import AssocRecallDataset
 
 
@@ -44,6 +45,8 @@ def build(name, vocab, cfg):
         return GatedDeltaLM(vocab, cfg.gdn_d, L, heads=cfg.heads, d_head=cfg.d_head)
     if name == "mamba":
         return MambaLM(vocab, cfg.mamba_d, L)
+    if name == "transformer":
+        return TransformerLM(vocab, cfg.tf_d, L, heads=cfg.heads)
     if name == "legacy":
         from prism import PRISMLangModel
         from tasks.assoc_recall import AssocRecallModel
@@ -54,9 +57,12 @@ def build(name, vocab, cfg):
     raise ValueError(name)
 
 
-def recall_logits(model, name, tok, lab, cfg, **kw):
+def recall_logits(model, name, tok, lab, cfg, trainer=None, **kw):
     if name == "legacy":
         return model(tok, lab)["logits"]
+    lo = cfg.key_vocab
+    if trainer is not None:
+        return trainer(tok)[:, -1, lo:lo + cfg.val_vocab], {}
     out = model(tok, **kw)
     lo = cfg.key_vocab
     return out["logits"][:, -1, lo:lo + cfg.val_vocab], out
@@ -84,11 +90,15 @@ def train(model, name, loader, vloader, cfg, device):
     total = cfg.epochs * len(loader)
     sch = torch.optim.lr_scheduler.OneCycleLR(opt, cfg.lr, total_steps=total, pct_start=0.1)
     best, curve, t0 = 0.0, [], time.time()
+    trainer = None
+    if device.type == "cuda" and name != "legacy" and not cfg.no_graph:
+        model.train()
+        trainer = GraphedTrainer(model, (cfg.batch_size, loader.dataset[0][0].numel()), device)
     for ep in range(cfg.epochs):
         model.train()
         for tok, lab in loader:
             tok, lab = tok.to(device), lab.to(device)
-            r = recall_logits(model, name, tok, lab, cfg)
+            r = recall_logits(model, name, tok, lab, cfg, trainer)
             logits = r[0] if isinstance(r, tuple) else r
             loss = F.cross_entropy(logits, lab)
             opt.zero_grad(set_to_none=True)
@@ -98,7 +108,7 @@ def train(model, name, loader, vloader, cfg, device):
         acc, _ = evaluate(model, name, vloader, cfg, device)
         best = max(best, acc)
         curve.append(round(acc, 4))
-    return best, curve, time.time() - t0
+    return best, curve, time.time() - t0, model
 
 
 def main():
@@ -124,6 +134,9 @@ def main():
     p.add_argument("--K", type=int, default=4)
     p.add_argument("--gdn_d", type=int, default=0, help="0 = auto param-match")
     p.add_argument("--mamba_d", type=int, default=0, help="0 = auto param-match")
+    p.add_argument("--tf_d", type=int, default=0, help="0 = auto param-match")
+    p.add_argument("--gen_pairs", default="", help="eval on more pairs than trained, e.g. 16,24,32")
+    p.add_argument("--no_graph", action="store_true")
     p.add_argument("--conv", type=int, default=4)
     p.add_argument("--a_init", type=float, default=0.0)
     p.add_argument("--orth", action="store_true")
@@ -147,7 +160,8 @@ def main():
     # ---- parameter matching ---- #
     target = build("prismu", vocab, cfg).num_params()
     for key, cls in (("gdn_d", lambda d: GatedDeltaLM(vocab, d, cfg.layers, cfg.heads, cfg.d_head)),
-                     ("mamba_d", lambda d: MambaLM(vocab, d, cfg.layers))):
+                     ("mamba_d", lambda d: MambaLM(vocab, d, cfg.layers)),
+                     ("tf_d", lambda d: TransformerLM(vocab, d, cfg.layers, heads=cfg.heads))):
         if getattr(cfg, key) == 0:
             setattr(cfg, key, min(range(32, 513, 8), key=lambda d: abs(cls(d).num_params() - target)))
     info = {}
@@ -168,7 +182,7 @@ def main():
             for m in models:
                 torch.manual_seed(seed)
                 model = build(m, vocab, cfg)
-                best, curve, sec = train(model, m, loader, vloader, cfg, device)
+                best, curve, sec, model = train(model, m, loader, vloader, cfg, device)
                 run = {"model": m, "n_pairs": npairs, "seed": seed, "best_acc": best,
                        "curve": curve, "sec": round(sec, 1)}
                 if m in ("prismu", "prismu_frozen", "prismu_selfwrite"):
@@ -186,6 +200,14 @@ def main():
                     run["no_memory_read"] = round(evaluate(model, m, vloader, cfg, device)[0], 4)
                     for l in model.layers:
                         l.read_memory = True
+                gen = {}
+                for gp in [int(x) for x in cfg.gen_pairs.split(",") if x] if cfg.gen_pairs else []:
+                    if gp <= npairs or m == "legacy":
+                        continue
+                    gd = AssocRecallDataset(1000, gp, cfg.key_vocab, cfg.val_vocab, seed=77)
+                    gen[gp] = round(evaluate(model, m, gd.get_loader(250, shuffle=False), cfg, device)[0], 4)
+                if gen:
+                    run["length_gen"] = gen
                 results["runs"].append(run)
                 print(json.dumps({k: v for k, v in run.items() if k != "curve"}), flush=True)
                 with open(cfg.out, "w") as f:
