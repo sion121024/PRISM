@@ -8,7 +8,7 @@ wall-clock and, for PRISM-U, an inference K sweep and adaptive halting stats.
   python exp_lm.py --device cuda --steps 4000
 """
 
-import argparse, json, math, time
+import argparse, gc, json, math, time
 import torch
 import torch.nn.functional as F
 
@@ -55,9 +55,17 @@ def eval_bpc(model, val, cfg, device, **kw):
     chunks = val[: n * T + 1]
     xs = torch.stack([chunks[i * T: i * T + T + 1] for i in range(n)])
     tot, cnt, steps = 0.0, 0, []
-    for i in range(0, n, cfg.eval_bs):
-        b = xs[i:i + cfg.eval_bs].to(device)
-        out = model(b[:, :-1], **kw)
+    i, bs = 0, cfg.eval_bs
+    while i < n:
+        b = xs[i:i + bs].to(device)
+        try:
+            out = model(b[:, :-1], **kw)
+        except torch.OutOfMemoryError:
+            if bs == 1:
+                raise
+            bs //= 2; torch.cuda.empty_cache()   # shrink the eval chunk and retry
+            continue
+        i += b.shape[0]
         loss = F.cross_entropy(out["logits"].reshape(-1, 256), b[:, 1:].reshape(-1), reduction="sum")
         tot += loss.item(); cnt += b[:, 1:].numel()
         if "steps" in out:
@@ -162,6 +170,9 @@ def main():
             json.dump(results, f, indent=1)
         if device.type == "cuda":
             torch.save(model.state_dict(), f"{name}_lm.pt")
+            # release this model's CUDA-graph memory pools before the next model
+            del trainer, opt, sch, model
+            gc.collect(); torch.cuda.empty_cache()
 
     print("\n== summary ==")
     for r in results["runs"]:

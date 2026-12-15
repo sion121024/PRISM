@@ -16,7 +16,7 @@ Then, on the trained prismu: inference K sweep (A1) and adaptive halting (A3).
   python exp_recall.py --device cuda --pairs 8,16,24,32 --seeds 3
 """
 
-import argparse, json, math, time
+import argparse, gc, json, math, time
 import torch
 import torch.nn.functional as F
 
@@ -211,6 +211,9 @@ def main():
                 if gen:
                     run["length_gen"] = gen
                 results["runs"].append(run)
+                del model; gc.collect()
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
                 print(json.dumps({k: v for k, v in run.items() if k != "curve"}), flush=True)
                 with open(cfg.out, "w") as f:
                     json.dump(results, f, indent=1)
