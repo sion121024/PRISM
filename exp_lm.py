@@ -93,6 +93,7 @@ def main():
     p.add_argument("--dec_hidden", type=int, default=256)
     p.add_argument("--K", type=int, default=4)
     p.add_argument("--K_lo", type=int, default=1)
+    p.add_argument("--grad_sweeps", type=int, default=0)
     p.add_argument("--gdn_d", type=int, default=0)
     p.add_argument("--mamba_d", type=int, default=0)
     p.add_argument("--tf_d", type=int, default=0)
@@ -133,6 +134,9 @@ def main():
         torch.manual_seed(0)
         gen = torch.Generator().manual_seed(0)
         model = build(name, cfg).to(device)
+        for l in getattr(model, "layers", []):
+            if hasattr(l, "grad_sweeps"):
+                l.grad_sweeps = cfg.grad_sweeps
         model.train()
         trainer = (GraphedTrainer(model, (cfg.batch_size, cfg.block), device)
                    if device.type == "cuda" and not cfg.no_graph else None)

@@ -179,6 +179,9 @@ class EnergyLayer(nn.Module):
 
         self.norm_in = nn.LayerNorm(d_model)
         self.read_memory = True                            # False → ablate memory read (eval)
+        # picard: backprop only through the last `grad_sweeps` descent sweeps (0 = all).
+        # Earlier sweeps only move the state toward the minimum of E (Jacobian-free backprop).
+        self.grad_sweeps = 0
         # sensory buffer: short causal depthwise conv over the observation stream
         self.conv = (nn.Conv1d(d_model, d_model, conv, padding=conv - 1, groups=d_model)
                      if conv > 1 else None)
@@ -413,17 +416,25 @@ class EnergyLayer(nn.Module):
                 out.append(h)
             return torch.stack(out, 1)
 
-        X = scan(BU)
+        X = X0 = scan(BU)                       # K=0: the amortized guess
         Uf = U.reshape(Bsz * T, -1)
-        for _ in range(K):
-            Xprev = torch.cat([x0.unsqueeze(1), X[:, :-1]], 1)
-            MU = A * Xprev + BU
-            g, _ = self.grad_E(X.reshape(Bsz * T, -1), Uf, MU.reshape(Bsz * T, -1), R, P,
-                               need_E=False)
-            delta = X - P["alpha"] * g.view_as(X) - MU
-            X = scan(BU + delta)
+        nograd = K - self.grad_sweeps if (self.grad_sweeps > 0 and self.training) else 0
+        for i in range(K):
+            if i == nograd and nograd > 0:
+                # straight-through to the amortized guess, so it still learns to land near x*
+                X = X.detach() + (X0 - X0.detach())
+            with torch.set_grad_enabled(torch.is_grad_enabled() and i >= nograd):
+                X = self._sweep(X, x0, A, BU, Uf, R, P, scan, Bsz, T)
         steps = [torch.full((Bsz,), float(K), device=h_seq.device)] * T
         return self._readout(h_seq, hn, X, steps, None, X[:, -1], S, False)
+
+    def _sweep(self, X, x0, A, BU, Uf, R, P, scan, Bsz, T):
+        """One parallel descent sweep on E for all t, then re-solve x_t = μ_t + δ_t by the scan."""
+        Xprev = torch.cat([x0.unsqueeze(1), X[:, :-1]], 1)
+        MU = A * Xprev + BU
+        g, _ = self.grad_E(X.reshape(Bsz * T, -1), Uf, MU.reshape(Bsz * T, -1), R, P, need_E=False)
+        delta = X - P["alpha"] * g.view_as(X) - MU
+        return scan(BU + delta)
 
     def _readout(self, h_seq, hn, xs, steps_all, en_all, x, S, trace):
         Bsz, T, _ = h_seq.shape
