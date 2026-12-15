@@ -204,7 +204,7 @@ def main():
                         l.read_memory = True
                 gen = {}
                 for gp in [int(x) for x in cfg.gen_pairs.split(",") if x] if cfg.gen_pairs else []:
-                    if gp <= npairs or m == "legacy":
+                    if gp <= npairs or m == "legacy" or gp > cfg.key_vocab:   # keys are distinct
                         continue
                     gd = AssocRecallDataset(1000, gp, cfg.key_vocab, cfg.val_vocab, seed=77)
                     gen[gp] = round(evaluate(model, m, gd.get_loader(250, shuffle=False), cfg, device)[0], 4)
