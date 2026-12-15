@@ -118,6 +118,7 @@ def main():
     p.add_argument("--models", default="prismu,prismu_k0,prismu_frozen,gdn,mamba,legacy")
     p.add_argument("--pairs", default="8,16,24")
     p.add_argument("--seeds", type=int, default=1)
+    p.add_argument("--seed0", type=int, default=0)
     p.add_argument("--key_vocab", type=int, default=32)
     p.add_argument("--val_vocab", type=int, default=32)
     p.add_argument("--n_train", type=int, default=20000)
@@ -176,7 +177,7 @@ def main():
 
     results = {"config": vars(cfg), "models": info, "runs": []}
     for npairs in [int(x) for x in cfg.pairs.split(",")]:
-        for seed in range(cfg.seeds):
+        for seed in range(cfg.seed0, cfg.seed0 + cfg.seeds):
             ds = AssocRecallDataset(cfg.n_train, npairs, cfg.key_vocab, cfg.val_vocab, seed=1000 + seed)
             vd = AssocRecallDataset(cfg.n_val, npairs, cfg.key_vocab, cfg.val_vocab, seed=99)
             loader = ds.get_loader(cfg.batch_size)
