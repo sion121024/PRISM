@@ -21,10 +21,11 @@ from stage20_gpu_scaleup import load_enwik8_split
 def build(name, cfg):
     V = 256
     common = dict(d=cfg.d, emb=cfg.emb, heads=cfg.heads, d_head=cfg.d_head,
-                  dec_hidden=cfg.dec_hidden)
+                  dec_hidden=cfg.dec_hidden, solver=cfg.solver,
+                  write_at="obs" if cfg.solver == "picard" else cfg.write_at)
     if name == "prismu_selfwrite":
         return PRISMU(V, cfg.d_model, cfg.layers, K=cfg.K, K_train=(1, cfg.K),
-                      write_at="state", **common)
+                      **dict(common, write_at="state", solver="seq"))
     if name == "prismu":
         return PRISMU(V, cfg.d_model, cfg.layers, K=cfg.K, K_train=(1, cfg.K), **common)
     if name == "prismu_k0":
@@ -88,6 +89,8 @@ def main():
     p.add_argument("--tf_d", type=int, default=0)
     p.add_argument("--k_sweep", default="0,1,2,4,8")
     p.add_argument("--data_dir", default="")
+    p.add_argument("--solver", default="seq", choices=["seq", "picard"])
+    p.add_argument("--write_at", default="evidence")
     p.add_argument("--out", default="results_lm.json")
     p.add_argument("--no_graph", action="store_true")
     p.add_argument("--smoke", action="store_true")

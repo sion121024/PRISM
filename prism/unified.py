@@ -49,6 +49,23 @@ def rms_norm(x: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
     return x * x.pow(2).mean(-1, keepdim=True).add(eps).rsqrt()
 
 
+SCAN_IMPL = "log"        # "log" (parallel, Heinsen) | "loop" (sequential elementwise)
+
+
+def linear_scan(log_a: torch.Tensor, b: torch.Tensor, x0: torch.Tensor) -> torch.Tensor:
+    """Parallel solve of x_t = a_t ⊙ x_{t-1} + b_t (x_{-1} = x0), all t at once.
+
+    Log-space scan (Heinsen 2023): x_t = e^{c_t} x0 + Σ_{s≤t} e^{c_t − c_s} b_s with
+    c = cumsum(log a). Signed b is split into positive / negative parts so every
+    sum is a stable logcumsumexp. log_a: [B,T,d] (≤ 0), b: [B,T,d], x0: [B,d].
+    """
+    c = torch.cumsum(log_a, 1)
+    tiny = torch.finfo(b.dtype).tiny
+    pos = torch.logcumsumexp(torch.log(b.clamp_min(tiny)) - c, 1)
+    neg = torch.logcumsumexp(torch.log((-b).clamp_min(tiny)) - c, 1)
+    return torch.exp(c) * x0.unsqueeze(1) + torch.exp(c + pos) - torch.exp(c + neg)
+
+
 def _token_step(x, S, u, bu, a, q, k, eta, keep,
                 W1w, W1b, W2w, W2b, Wv, pi1, pi2, pi3, alpha, lam: float,
                 K: int, read: bool, write_evidence: bool):
@@ -106,12 +123,15 @@ class EnergyLayer(nn.Module):
                  d_head: int = 32, dec_hidden: int = 256, lam: float = 1e-2,
                  alpha_init: float = 0.3, write: str = "learned", momentum: float = 0.0,
                  conv: int = 4, pi2_init: float = 3.0, a_init: float = 0.0,
-                 readout_v: bool = True, orth_v: bool = False, write_at: str = "evidence"):
+                 readout_v: bool = True, orth_v: bool = False, write_at: str = "evidence",
+                 solver: str = "seq"):
         super().__init__()
         assert write in ("learned", "frozen", "none")
         self.d, self.emb, self.H, self.dh = d, emb, heads, d_head
         self.lam, self.write, self.momentum = lam, write, momentum
-        self.write_at = write_at
+        assert write_at in ("evidence", "state", "obs") and solver in ("seq", "picard")
+        assert solver == "seq" or write_at == "obs", "picard solver needs observation-valued writes"
+        self.write_at, self.solver = write_at, solver
         self.use_compile = False                           # set by PRISMU(compile=True)
 
         self.norm_in = nn.LayerNorm(d_model)
@@ -142,6 +162,8 @@ class EnergyLayer(nn.Module):
             if orth_v:      # W_v W_vᵀ = I → with α·π2 = 1 one step is a Newton step on E_mem
                 nn.init.orthogonal_(self.Wv.weight)
             self.log_pi2 = nn.Parameter(torch.full((heads * d_head,), _inv_softplus(pi2_init)))
+            if write_at == "obs":       # value written = encoding of the observation itself
+                self.We = nn.Linear(d_model, heads * d_head, bias=False)
         # precisions (active-inference style) and per-dimension step size
         self.log_pi1 = nn.Parameter(torch.full((emb,), _inv_softplus(1.0)))
         self.log_pi3 = nn.Parameter(torch.full((d,), _inv_softplus(0.5)))
@@ -247,9 +269,12 @@ class EnergyLayer(nn.Module):
             hn = hn + F.silu(self.conv(hn.transpose(1, 2))[:, :, :T].transpose(1, 2))
         U = self.u_proj(hn)
         BU = self.B_proj(hn)
-        A = torch.sigmoid(self.a_proj(hn))
+        a_logit = self.a_proj(hn)
+        A = torch.sigmoid(a_logit)
+        self._logA = F.logsigmoid(a_logit)
         ETA = torch.sigmoid(self.eta_proj(hn))
         KEEP = torch.sigmoid(self.keep_proj(hn))
+        Q = Kk = None
         if self.write != "none":
             q, k = self.Wqk(hn).view(Bsz, T, 2, self.H, self.dh).unbind(2)
             Q, Kk = F.normalize(q, dim=-1), F.normalize(k, dim=-1)
@@ -258,7 +283,12 @@ class EnergyLayer(nn.Module):
         x, S = state if state is not None else self.init_state(Bsz, h_seq.device, h_seq.dtype)
         P = self._params()
 
-        fast = (self.use_compile and not trace and halt_tol == 0 and self.momentum == 0
+        VOBS = (self.We(hn).view(Bsz, T, self.H, self.dh)
+                if self.write != "none" and self.write_at == "obs" else None)
+        if self.solver == "picard" and not trace and halt_tol == 0:
+            return self._forward_picard(h_seq, hn, U, BU, A, ETA, KEEP, Q, Kk, VOBS, x, S, P, K)
+
+        fast = (self.write_at != "obs" and self.use_compile and not trace and halt_tol == 0 and self.momentum == 0
                 and S is not None and self.write == "learned")
         if fast:
             step = compiled_token_step()
@@ -285,8 +315,11 @@ class EnergyLayer(nn.Module):
             if S is not None:
                 # learn from surprise w.r.t. the evidence (μ_t), not w.r.t. the state the
                 # memory itself pulled into place — otherwise the error is self-cancelling
-                S = self.write_memory(mu if self.write_at == "evidence" else x,
-                                      Kk[:, t], S, ETA[:, t], KEEP[:, t])
+                if self.write_at == "obs":
+                    S = self._write_obs(S, VOBS[:, t], Kk[:, t], ETA[:, t], KEEP[:, t])
+                else:
+                    S = self.write_memory(mu if self.write_at == "evidence" else x,
+                                          Kk[:, t], S, ETA[:, t], KEEP[:, t])
             xs.append(x)
             steps_all.append(steps)
             if trace:
@@ -296,9 +329,58 @@ class EnergyLayer(nn.Module):
                 S = S.detach() if S is not None else None
         return self._readout(h_seq, hn, xs, steps_all, en_all, x, S, trace)
 
+    @staticmethod
+    def _write_obs(S, v, k, eta, keep):
+        S = keep[..., None, None] * S
+        err = v - torch.einsum("bhvk,bhk->bhv", S, k)
+        return S + (eta[..., None] * err).unsqueeze(-1) * k.unsqueeze(-2)
+
+    def _forward_picard(self, h_seq, hn, U, BU, A, ETA, KEEP, Q, Kk, VOBS, x0, S, P, K):
+        """Parallel-in-time inner clock.
+
+        Write x_t = μ_t + δ_t with μ_t = a_t x_{t-1} + B u_t. One sweep evaluates ∂E/∂x
+        for all t at once (one batched matmul), takes the descent step, re-derives
+        δ_t = x_t' − μ_t, and re-solves the linear recurrence by a scan. With x_{t-1}
+        fixed a sweep equals one sequential descent step; as K grows both converge to
+        the per-token argmin chain. Memory writes are observation-valued, so the outer
+        clock runs once, independent of x.
+        """
+        Bsz, T, _ = h_seq.shape
+        R = None
+        if S is not None:
+            Rs = []
+            for t in range(T):
+                Rs.append(torch.einsum("bhvk,bhk->bhv", S, Q[:, t]))
+                S = self._write_obs(S, VOBS[:, t], Kk[:, t], ETA[:, t], KEEP[:, t])
+            if self.read_memory and K > 0:
+                R = torch.stack(Rs, 1).reshape(Bsz * T, -1)
+
+        logA = self._logA
+
+        def scan(b):
+            if SCAN_IMPL == "log":
+                return linear_scan(logA, b, x0)
+            h, out = x0, []
+            for t in range(T):
+                h = A[:, t] * h + b[:, t]
+                out.append(h)
+            return torch.stack(out, 1)
+
+        X = scan(BU)
+        Uf = U.reshape(Bsz * T, -1)
+        for _ in range(K):
+            Xprev = torch.cat([x0.unsqueeze(1), X[:, :-1]], 1)
+            MU = A * Xprev + BU
+            g, _ = self.grad_E(X.reshape(Bsz * T, -1), Uf, MU.reshape(Bsz * T, -1), R, P,
+                               need_E=False)
+            delta = X - P["alpha"] * g.view_as(X) - MU
+            X = scan(BU + delta)
+        steps = [torch.full((Bsz,), float(K), device=h_seq.device)] * T
+        return self._readout(h_seq, hn, X, steps, None, X[:, -1], S, False)
+
     def _readout(self, h_seq, hn, xs, steps_all, en_all, x, S, trace):
         Bsz, T, _ = h_seq.shape
-        X = torch.stack(xs, 1)
+        X = xs if torch.is_tensor(xs) else torch.stack(xs, 1)
         y = self.out_proj(rms_norm(X))
         if self.readout_v:
             V = self.Wv(X).view(Bsz, T, self.H, self.dh)

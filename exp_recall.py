@@ -31,7 +31,8 @@ def build(name, vocab, cfg):
     common = dict(d=cfg.d, emb=cfg.emb, heads=cfg.heads, d_head=cfg.d_head,
                   dec_hidden=cfg.dec_hidden, conv=cfg.conv, pi2_init=cfg.pi2_init,
                   alpha_init=cfg.alpha_init, a_init=cfg.a_init,
-                  orth_v=cfg.orth, write_at=cfg.write_at)
+                  orth_v=cfg.orth, solver=cfg.solver,
+                  write_at="obs" if cfg.solver == "picard" else cfg.write_at)
     if name == "prismu":
         return PRISMU(vocab, dm, L, K=K, K_train=(1, K), write="learned", **common)
     if name == "prismu_k0":
@@ -39,7 +40,7 @@ def build(name, vocab, cfg):
     if name == "prismu_frozen":
         return PRISMU(vocab, dm, L, K=K, K_train=(1, K), write="frozen", **common)
     if name == "prismu_selfwrite":   # write at the settled state (self-confirming) — ablation
-        c = dict(common, write_at="state")
+        c = dict(common, write_at="state", solver="seq")
         return PRISMU(vocab, dm, L, K=K, K_train=(1, K), write="learned", **c)
     if name == "gdn":
         return GatedDeltaLM(vocab, cfg.gdn_d, L, heads=cfg.heads, d_head=cfg.d_head)
@@ -141,6 +142,7 @@ def main():
     p.add_argument("--a_init", type=float, default=0.0)
     p.add_argument("--orth", action="store_true")
     p.add_argument("--write_at", default="evidence")
+    p.add_argument("--solver", default="seq", choices=["seq", "picard"])
     p.add_argument("--pi2_init", type=float, default=3.0)
     p.add_argument("--alpha_init", type=float, default=0.3)
     p.add_argument("--legacy_d", type=int, default=384)
