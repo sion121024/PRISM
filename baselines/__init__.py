@@ -1,1 +1,2 @@
-from .rnn_lm import GRULM
+from .lstm_lm import LSTMLangModel
+from .mamba_lm import MambaLangModel
