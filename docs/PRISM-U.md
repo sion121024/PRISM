@@ -138,12 +138,13 @@ fp64 오차 1e-15로 일치). 적응적 정지도 병렬 해법 안에서 위치
 - 순차 해법(이전)은 n_pairs 32에서 점화 실패(0.052, 3776s); Picard는 343s.
 - n_pairs 32 점화: 30 epoch에선 1/3 seed가 아직 점화 전이었으나, 60 epoch에선 4/4 seed 점화
   (seed 2–5: 0.986/0.985/0.9995/0.994, 평균 **0.991 ± 0.007**) — 지연 점화이지 실패가 아니다.
+  같은 60 epoch에서 GDN 1/4 점화(0.271 ± 0.463), Transformer 0/4(0.087).
 
 **char-LM** (enwik8 20MB, 4000 step, B64 T128, 3층, ~1.75M params):
 
 | 모델 | val bpc | 학습 시간 |
 |---|---|---|
-| **PRISM-U Picard, K_train 1–2** | **1.787** (K=1 평가 1.786) | 649s |
+| **PRISM-U Picard, K_train 1–2** | **1.785** (K=1 평가 1.784) | 625s (compile) |
 | PRISM-U Picard, K_train 1–4 | 1.788 (K=2 평가 1.782) | 1428s |
 | PRISM-U 순차 해법 | 1.793 | 2202s |
 | Transformer | 1.791 | 204s |
