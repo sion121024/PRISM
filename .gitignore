@@ -5,3 +5,4 @@ __pycache__/
 *.png
 .DS_Store
 .claude/
+kaggle_out/

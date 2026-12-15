@@ -1,0 +1,297 @@
+"""
+PRISM-U — Unified-energy PRISM (2026-12 revival).
+
+The core claim of PRISM is "inference is a converging process, not a single
+function evaluation": perception, memory, reasoning and action are all
+gradient descent on one energy E. PRISM-U makes that claim literal on *both*
+clocks:
+
+    inner clock s :  x  ←  x − α ⊙ ∂E/∂x        (K steps, thinking)
+    outer clock t :  S  ←  S − η_t · ∂E/∂S      (1 step per token, learning)
+
+with one energy per layer and per token t:
+
+    E(x, S) = ½‖u_t − g(x)‖²_Π1                    perception (g nonlinear → non-convex)
+            + ½‖W_v x − S q_t‖²_Π2                 memory: cue q_t clamped, state completes it
+            + ½‖x − μ_t‖²_Π3                       prior / state transition
+            + ½λ‖x‖²
+
+    μ_t = a_t ⊙ x_{t-1} + B u_t                    a_t = σ(·) — selective decay
+
+Consequences that answer the open questions of the 2026-12 summary:
+
+* The outer-clock step ∂E/∂S = −(W_v x* − S k_t) k_tᵀ is the delta rule. Memory writing is therefore *derived* from the same energy and
+  is fully differentiable: what to write (W_k, W_v) and how strongly (η_t:
+  "salience e" of the LNN ancestor) are learned.            → summary §5.1 / C1
+* S is a fixed-size matrix (heads × d_v × d_k), not a growing KV buffer, so
+  any recall advantage cannot come from extra cache.         → summary §5.5 / B
+* x_0 = μ_t is an amortised guess (System 1). K = 0 *is* a gated linear RNN
+  with no memory read; the memory is reachable only through descent. So the
+  value of thinking is measured inside one model by sweeping K.  → A1/A4
+* g is an MLP, so E is non-convex in x and K has real work to do. → §4 ①
+* Training samples K at random, so any K is a valid "thinking budget" at test
+  time, and inference can halt per sample when ‖∇E‖ is small.    → A3
+"""
+
+import math
+from typing import Optional, List, Dict, Any, Tuple
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+def _inv_softplus(y: float) -> float:
+    return math.log(math.expm1(y))
+
+
+def rms_norm(x: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
+    return x * x.pow(2).mean(-1, keepdim=True).add(eps).rsqrt()
+
+
+class EnergyLayer(nn.Module):
+    """One PRISM-U layer: a token-wise energy-descent cell with fast-weight memory.
+
+    Args:
+        d_model:  width of the residual stream (layer input/output)
+        d:        dimension of the latent state x
+        emb:      dimension of the observation u (what g(x) must explain)
+        heads:    memory heads; S has shape [heads, d_head, d_head]
+        d_head:   key/value width per head
+        dec_hidden: hidden width of the generative model g
+        write:    'learned' (energy-gradient write, trained end-to-end)
+                  'frozen'  (fixed Hebbian-like write, no gradient: old PRISM)
+                  'none'    (no memory term at all)
+    """
+
+    def __init__(self, d_model: int, d: int = 256, emb: int = 128, heads: int = 4,
+                 d_head: int = 32, dec_hidden: int = 256, lam: float = 1e-2,
+                 alpha_init: float = 0.3, write: str = "learned", momentum: float = 0.0,
+                 conv: int = 4, pi2_init: float = 3.0, a_init: float = 0.0,
+                 readout_v: bool = True, orth_v: bool = False, write_at: str = "evidence"):
+        super().__init__()
+        assert write in ("learned", "frozen", "none")
+        self.d, self.emb, self.H, self.dh = d, emb, heads, d_head
+        self.lam, self.write, self.momentum = lam, write, momentum
+        self.write_at = write_at
+
+        self.norm_in = nn.LayerNorm(d_model)
+        self.read_memory = True                            # False → ablate memory read (eval)
+        # sensory buffer: short causal depthwise conv over the observation stream
+        self.conv = (nn.Conv1d(d_model, d_model, conv, padding=conv - 1, groups=d_model)
+                     if conv > 1 else None)
+        # observation and prior (all depend only on the layer input → precomputed for all t)
+        self.u_proj = nn.Linear(d_model, emb)
+        self.B_proj = nn.Linear(d_model, d)
+        self.a_proj = nn.Linear(d_model, d)               # selective decay a_t
+        nn.init.zeros_(self.a_proj.weight)
+        nn.init.constant_(self.a_proj.bias, a_init)       # σ(2) ≈ 0.88
+        # salience (write strength) and forgetting per head — the LNN "e" gate
+        self.eta_proj = nn.Linear(d_model, heads)
+        self.keep_proj = nn.Linear(d_model, heads)
+        nn.init.zeros_(self.eta_proj.weight); nn.init.constant_(self.eta_proj.bias, 0.0)
+        nn.init.zeros_(self.keep_proj.weight); nn.init.constant_(self.keep_proj.bias, 4.0)
+
+        # generative model g(x) = W2 tanh(W1 x + b1) + b2   (non-convex energy)
+        self.W1 = nn.Linear(d, dec_hidden)
+        self.W2 = nn.Linear(dec_hidden, emb)
+        # memory: cue q_t and key k_t come from the observation (clamped evidence),
+        # the value is read off the state x (what settles)
+        if write != "none":
+            self.Wqk = nn.Linear(d_model, 2 * heads * d_head, bias=False)
+            self.Wv = nn.Linear(d, heads * d_head, bias=False)
+            if orth_v:      # W_v W_vᵀ = I → with α·π2 = 1 one step is a Newton step on E_mem
+                nn.init.orthogonal_(self.Wv.weight)
+            self.log_pi2 = nn.Parameter(torch.full((heads * d_head,), _inv_softplus(pi2_init)))
+        # precisions (active-inference style) and per-dimension step size
+        self.log_pi1 = nn.Parameter(torch.full((emb,), _inv_softplus(1.0)))
+        self.log_pi3 = nn.Parameter(torch.full((d,), _inv_softplus(0.5)))
+        self.alpha_logit = nn.Parameter(torch.full((d,), math.log(alpha_init / (1 - alpha_init))))
+
+        # readout: gated projection back to the residual stream
+        self.out_proj = nn.Linear(d, d_model, bias=False)
+        self.gate_proj = nn.Linear(d_model, d_model)
+        nn.init.normal_(self.out_proj.weight, std=0.02 / math.sqrt(2))
+        # read the settled state also through the memory's value lens W_v x
+        # (at K=0 this holds no retrieval; as K grows W_v x → S q_t)
+        self.readout_v = readout_v and write != "none"
+        if self.readout_v:
+            self.out_v = nn.Linear(heads * d_head, d_model, bias=False)
+            nn.init.normal_(self.out_v.weight, std=0.02 / math.sqrt(2))
+
+    # ---------------------------------------------------------------- #
+    def init_state(self, B: int, device) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
+        x = torch.zeros(B, self.d, device=device)
+        S = (torch.zeros(B, self.H, self.dh, self.dh, device=device)
+             if self.write != "none" else None)
+        return x, S
+
+    def _params(self):
+        return dict(
+            pi1=F.softplus(self.log_pi1),
+            pi2=F.softplus(self.log_pi2) if self.write != "none" else None,
+            pi3=F.softplus(self.log_pi3),
+            alpha=torch.sigmoid(self.alpha_logit),
+        )
+
+    def grad_E(self, x, u, mu, R, P):
+        """∂E/∂x, computed in closed form (no double backward), plus the energy."""
+        B = x.shape[0]
+        z = self.W1(x)
+        h = torch.tanh(z)
+        eps_in = u - self.W2(h)                                   # u − g(x)
+        w = (P["pi1"] * eps_in) @ self.W2.weight                  # W2ᵀ Π1 ε
+        g = -((w * (1 - h * h)) @ self.W1.weight)                 # −J_gᵀ Π1 ε
+        E = 0.5 * (P["pi1"] * eps_in * eps_in).sum(-1)
+
+        if R is not None:                                         # memory term
+            r = P["pi2"] * (self.Wv(x) - R)                       # Π2 (W_v x − S q_t)
+            g = g + r @ self.Wv.weight
+            E = E + 0.5 * (r * (self.Wv(x) - R)).sum(-1)
+
+        dp = x - mu
+        g = g + P["pi3"] * dp + self.lam * x
+        E = E + 0.5 * (P["pi3"] * dp * dp).sum(-1) + 0.5 * self.lam * (x * x).sum(-1)
+        return g, E
+
+    def think(self, u, mu, R, P, K: int, halt_tol: float = 0.0, trace: bool = False):
+        """Inner clock: K steps of (optionally momentum) descent from x0 = μ.
+
+        halt_tol > 0 → per-sample adaptive halting (inference): a sample stops
+        once ‖∇E‖/√d < halt_tol. Returns x and the number of steps per sample.
+        """
+        x = mu
+        steps = torch.zeros(x.shape[0], device=x.device)
+        energies: List[torch.Tensor] = []
+        v = torch.zeros_like(x) if self.momentum > 0 else None
+        for _ in range(K):
+            g, E = self.grad_E(x, u, mu, R, P)
+            if trace:
+                energies.append(E.detach())
+            dx = P["alpha"] * g
+            if v is not None:
+                v = self.momentum * v + dx
+                dx = v
+            if halt_tol > 0:
+                active = (g.norm(dim=-1) / math.sqrt(self.d) > halt_tol).float().unsqueeze(-1)
+                dx = dx * active
+                steps = steps + active.squeeze(-1)
+                if active.sum() == 0:
+                    break
+            else:
+                steps = steps + 1
+            x = x - dx
+        if trace:
+            energies.append(self.grad_E(x, u, mu, R, P)[1].detach())
+        return x, steps, energies
+
+    def write_memory(self, x, k, S, eta, keep):
+        """Outer clock: one gradient step on E_mem = ½‖W_v x* − S k‖² wrt S (= delta rule)."""
+        B = x.shape[0]
+        v = self.Wv(x).view(B, self.H, self.dh)
+        if self.write == "frozen":                     # old PRISM: fixed rule, no gradient
+            v = v.detach()
+            eta = torch.full_like(eta, 0.5)
+            keep = torch.full_like(keep, 0.999)
+        S = keep[..., None, None] * S
+        err = v - torch.einsum("bhvk,bhk->bhv", S, k)
+        return S + (eta[..., None] * err).unsqueeze(-1) * k.unsqueeze(-2)
+
+    def forward(self, h_seq, K: int, state=None, halt_tol: float = 0.0,
+                trace: bool = False, tbptt: int = 0):
+        """h_seq: [B, T, d_model] → (h_seq + Δ, new_state, info)."""
+        Bsz, T, _ = h_seq.shape
+        hn = self.norm_in(h_seq)
+        if self.conv is not None:
+            hn = hn + F.silu(self.conv(hn.transpose(1, 2))[:, :, :T].transpose(1, 2))
+        U = self.u_proj(hn)
+        BU = self.B_proj(hn)
+        A = torch.sigmoid(self.a_proj(hn))
+        ETA = torch.sigmoid(self.eta_proj(hn))
+        KEEP = torch.sigmoid(self.keep_proj(hn))
+        if self.write != "none":
+            q, k = self.Wqk(hn).view(Bsz, T, 2, self.H, self.dh).unbind(2)
+            Q, Kk = F.normalize(q, dim=-1), F.normalize(k, dim=-1)
+            if self.write == "frozen":
+                Kk = Kk.detach()
+        x, S = state if state is not None else self.init_state(Bsz, h_seq.device)
+        P = self._params()
+
+        xs, steps_all, en_all = [], [], []
+        for t in range(T):
+            mu = A[:, t] * x + BU[:, t]
+            R = None
+            if S is not None and self.read_memory and K > 0:   # retrieval S q_t (cue clamped)
+                R = torch.einsum("bhvk,bhk->bhv", S, Q[:, t]).reshape(Bsz, -1)
+            x, steps, en = self.think(U[:, t], mu, R, P, K, halt_tol, trace)
+            if S is not None:
+                # learn from surprise w.r.t. the evidence (μ_t), not w.r.t. the state the
+                # memory itself pulled into place — otherwise the error is self-cancelling
+                S = self.write_memory(mu if self.write_at == "evidence" else x,
+                                      Kk[:, t], S, ETA[:, t], KEEP[:, t])
+            xs.append(x)
+            steps_all.append(steps)
+            if trace:
+                en_all.append(torch.stack(en, -1))
+            if tbptt and (t + 1) % tbptt == 0:
+                x = x.detach()
+                S = S.detach() if S is not None else None
+        X = torch.stack(xs, 1)
+        y = self.out_proj(rms_norm(X))
+        if self.readout_v:
+            V = self.Wv(X).view(Bsz, T, self.H, self.dh)
+            y = y + self.out_v(rms_norm(V).reshape(Bsz, T, -1))
+        out = y * F.silu(self.gate_proj(hn))
+        info = {"steps": torch.stack(steps_all, 1)}
+        if trace:
+            info["energy"] = torch.stack(en_all, 1)     # [B, T, K+1]
+        return h_seq + out, (x, S), info
+
+
+class PRISMU(nn.Module):
+    """Stack of EnergyLayers = hierarchical predictive coding with residual stream."""
+
+    def __init__(self, vocab_size: int, d_model: int = 128, n_layers: int = 2,
+                 K: int = 4, K_train: Optional[Tuple[int, int]] = None,
+                 tie_embeddings: bool = True, **layer_kw):
+        super().__init__()
+        self.vocab_size, self.K = vocab_size, K
+        self.K_train = K_train if K_train is not None else (K, K)
+        self.embed = nn.Embedding(vocab_size, d_model)
+        nn.init.normal_(self.embed.weight, std=0.02)
+        self.layers = nn.ModuleList([EnergyLayer(d_model, **layer_kw) for _ in range(n_layers)])
+        self.norm_f = nn.LayerNorm(d_model)
+        self.head = nn.Linear(d_model, vocab_size, bias=False)
+        if tie_embeddings:
+            self.head.weight = self.embed.weight
+
+    def sample_K(self) -> int:
+        lo, hi = self.K_train
+        return int(torch.randint(lo, hi + 1, (1,)).item())
+
+    def forward(self, tokens, K: Optional[int] = None, state=None, halt_tol: float = 0.0,
+                trace: bool = False, tbptt: int = 0) -> Dict[str, Any]:
+        if K is None:
+            K = self.sample_K() if self.training else self.K
+        h = self.embed(tokens)
+        states, infos = [], []
+        for i, layer in enumerate(self.layers):
+            h, st, info = layer(h, K, None if state is None else state[i], halt_tol, trace, tbptt)
+            states.append(st)
+            infos.append(info)
+        logits = self.head(self.norm_f(h))
+        out = {"logits": logits, "state": states,
+               "steps": torch.stack([i["steps"] for i in infos], 0)}   # [L, B, T]
+        if trace:
+            out["energy"] = [i["energy"] for i in infos]
+        return out
+
+    def num_params(self) -> int:
+        return sum(p.numel() for p in self.parameters() if p.requires_grad)
+
+    def state_floats(self) -> int:
+        """Recurrent state carried per sequence (x and S over all layers)."""
+        n = 0
+        for l in self.layers:
+            n += l.d + (l.H * l.dh * l.dh if l.write != "none" else 0)
+        return n

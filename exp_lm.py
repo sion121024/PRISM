@@ -1,0 +1,150 @@
+"""
+PRISM-U char-level LM on enwik8 — A2 (K on language), C1 (learned write), vs baselines.
+
+Same data, same number of steps, same batch for every model. Reports val bpc,
+wall-clock and, for PRISM-U, an inference K sweep and adaptive halting stats.
+
+  python exp_lm.py --smoke
+  python exp_lm.py --device cuda --steps 4000
+"""
+
+import argparse, json, math, time
+import torch
+import torch.nn.functional as F
+
+from prism.unified import PRISMU
+from baselines.seq_models import MambaLM, GatedDeltaLM
+from stage20_gpu_scaleup import load_enwik8_split
+
+
+def build(name, cfg):
+    V = 256
+    common = dict(d=cfg.d, emb=cfg.emb, heads=cfg.heads, d_head=cfg.d_head,
+                  dec_hidden=cfg.dec_hidden)
+    if name == "prismu":
+        return PRISMU(V, cfg.d_model, cfg.layers, K=cfg.K, K_train=(1, cfg.K), **common)
+    if name == "prismu_k0":
+        return PRISMU(V, cfg.d_model, cfg.layers, K=0, K_train=(0, 0), **common)
+    if name == "prismu_frozen":
+        return PRISMU(V, cfg.d_model, cfg.layers, K=cfg.K, K_train=(1, cfg.K),
+                      write="frozen", **common)
+    if name == "gdn":
+        return GatedDeltaLM(V, cfg.gdn_d, cfg.layers, cfg.heads, cfg.d_head)
+    if name == "mamba":
+        return MambaLM(V, cfg.mamba_d, cfg.layers)
+    raise ValueError(name)
+
+
+def batches(data, B, T, gen):
+    idx = torch.randint(0, len(data) - T - 1, (B,), generator=gen)
+    return torch.stack([data[i:i + T + 1] for i in idx.tolist()])
+
+
+@torch.no_grad()
+def eval_bpc(model, val, cfg, device, **kw):
+    model.eval()
+    T = cfg.block
+    n = (len(val) - 1) // T
+    chunks = val[: n * T + 1]
+    xs = torch.stack([chunks[i * T: i * T + T + 1] for i in range(n)])
+    tot, cnt, steps = 0.0, 0, []
+    for i in range(0, n, cfg.eval_bs):
+        b = xs[i:i + cfg.eval_bs].to(device)
+        out = model(b[:, :-1], **kw)
+        loss = F.cross_entropy(out["logits"].reshape(-1, 256), b[:, 1:].reshape(-1), reduction="sum")
+        tot += loss.item(); cnt += b[:, 1:].numel()
+        if "steps" in out:
+            steps.append(out["steps"].float().mean().item())
+    return tot / cnt / math.log(2), (sum(steps) / len(steps) if steps else None)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--device", default="cpu")
+    p.add_argument("--models", default="prismu,gdn,mamba,prismu_k0,prismu_frozen")
+    p.add_argument("--n_train", type=int, default=5_000_000)
+    p.add_argument("--n_val", type=int, default=200_000)
+    p.add_argument("--block", type=int, default=128)
+    p.add_argument("--batch_size", type=int, default=64)
+    p.add_argument("--eval_bs", type=int, default=256)
+    p.add_argument("--steps", type=int, default=4000)
+    p.add_argument("--lr", type=float, default=2e-3)
+    p.add_argument("--d_model", type=int, default=256)
+    p.add_argument("--layers", type=int, default=3)
+    p.add_argument("--d", type=int, default=256)
+    p.add_argument("--emb", type=int, default=128)
+    p.add_argument("--heads", type=int, default=4)
+    p.add_argument("--d_head", type=int, default=32)
+    p.add_argument("--dec_hidden", type=int, default=256)
+    p.add_argument("--K", type=int, default=4)
+    p.add_argument("--gdn_d", type=int, default=0)
+    p.add_argument("--mamba_d", type=int, default=0)
+    p.add_argument("--k_sweep", default="0,1,2,4,8")
+    p.add_argument("--out", default="results_lm.json")
+    p.add_argument("--smoke", action="store_true")
+    cfg = p.parse_args()
+    if cfg.smoke:
+        cfg.n_train, cfg.n_val, cfg.steps, cfg.block, cfg.batch_size = 200_000, 20_000, 5, 32, 8
+        cfg.d_model, cfg.d, cfg.emb, cfg.dec_hidden, cfg.layers = 64, 64, 32, 64, 1
+    if cfg.device == "cuda" and not torch.cuda.is_available():
+        cfg.device = "cpu"
+    device = torch.device(cfg.device)
+
+    tr, va = load_enwik8_split(cfg.n_train, cfg.n_val)
+    train = torch.frombuffer(bytearray(tr), dtype=torch.uint8).long()
+    val = torch.frombuffer(bytearray(va), dtype=torch.uint8).long()
+
+    target = build("prismu", cfg).num_params()
+    for key, cls in (("gdn_d", lambda d: GatedDeltaLM(256, d, cfg.layers, cfg.heads, cfg.d_head)),
+                     ("mamba_d", lambda d: MambaLM(256, d, cfg.layers))):
+        if getattr(cfg, key) == 0:
+            setattr(cfg, key, min(range(32, 1025, 8), key=lambda d: abs(cls(d).num_params() - target)))
+
+    results = {"config": vars(cfg), "runs": []}
+    for name in cfg.models.split(","):
+        torch.manual_seed(0)
+        gen = torch.Generator().manual_seed(0)
+        model = build(name, cfg).to(device)
+        opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=0.01, betas=(0.9, 0.95))
+        sch = torch.optim.lr_scheduler.OneCycleLR(opt, cfg.lr, total_steps=cfg.steps, pct_start=0.05)
+        st = model.state_floats() if hasattr(model, "state_floats") else None
+        print(f"\n== {name}: params={model.num_params():,} state={st}", flush=True)
+        t0, curve = time.time(), []
+        for step in range(1, cfg.steps + 1):
+            model.train()
+            b = batches(train, cfg.batch_size, cfg.block, gen).to(device)
+            out = model(b[:, :-1])
+            loss = F.cross_entropy(out["logits"].reshape(-1, 256), b[:, 1:].reshape(-1))
+            opt.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step(); sch.step()
+            if step % max(1, cfg.steps // 10) == 0 or step == cfg.steps:
+                bpc, _ = eval_bpc(model, val, cfg, device)
+                curve.append((step, round(bpc, 4)))
+                print(f"  step {step:5d} train_bpc={loss.item()/math.log(2):.3f} "
+                      f"val_bpc={bpc:.4f} ({time.time()-t0:.0f}s)", flush=True)
+        run = {"model": name, "params": model.num_params(), "state_floats": st,
+               "val_bpc": curve[-1][1], "curve": curve, "train_sec": round(time.time() - t0, 1)}
+        if name.startswith("prismu") and name != "prismu_k0":
+            run["k_sweep"] = {k: round(eval_bpc(model, val, cfg, device, K=int(k))[0], 4)
+                              for k in cfg.k_sweep.split(",")}
+            run["halting"] = {}
+            for tol in (0.1, 0.03):
+                bpc, stp = eval_bpc(model, val, cfg, device, K=2 * cfg.K, halt_tol=tol)
+                run["halting"][str(tol)] = {"bpc": round(bpc, 4), "mean_steps": round(stp, 2)}
+            print("  K sweep:", run["k_sweep"], "halting:", run["halting"], flush=True)
+        results["runs"].append(run)
+        with open(cfg.out, "w") as f:
+            json.dump(results, f, indent=1)
+        if device.type == "cuda":
+            torch.save(model.state_dict(), f"{name}_lm.pt")
+
+    print("\n== summary ==")
+    for r in results["runs"]:
+        print(f"{r['model']:14s} params={r['params']:,} val_bpc={r['val_bpc']:.4f} "
+              f"time={r['train_sec']}s {r.get('k_sweep', '')}")
+
+
+if __name__ == "__main__":
+    main()
