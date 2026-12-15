@@ -27,7 +27,7 @@ def build(name, cfg):
         return PRISMU(V, cfg.d_model, cfg.layers, K=cfg.K, K_train=(1, cfg.K),
                       **dict(common, write_at="state", solver="seq"))
     if name == "prismu":
-        return PRISMU(V, cfg.d_model, cfg.layers, K=cfg.K, K_train=(1, cfg.K), **common)
+        return PRISMU(V, cfg.d_model, cfg.layers, K=cfg.K, K_train=(cfg.K_lo, cfg.K), **common)
     if name == "prismu_k0":
         return PRISMU(V, cfg.d_model, cfg.layers, K=0, K_train=(0, 0), **common)
     if name == "prismu_frozen":
@@ -84,6 +84,7 @@ def main():
     p.add_argument("--d_head", type=int, default=32)
     p.add_argument("--dec_hidden", type=int, default=256)
     p.add_argument("--K", type=int, default=4)
+    p.add_argument("--K_lo", type=int, default=1)
     p.add_argument("--gdn_d", type=int, default=0)
     p.add_argument("--mamba_d", type=int, default=0)
     p.add_argument("--tf_d", type=int, default=0)
