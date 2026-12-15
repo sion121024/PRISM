@@ -331,8 +331,9 @@ class EnergyLayer(nn.Module):
 
         VOBS = (self.We(hn).view(Bsz, T, self.H, self.dh)
                 if self.write != "none" and self.write_at == "obs" else None)
-        if self.solver == "picard" and not trace and halt_tol == 0:
-            return self._forward_picard(h_seq, hn, U, BU, A, ETA, KEEP, Q, Kk, VOBS, x, S, P, K)
+        if self.solver == "picard" and not trace:
+            return self._forward_picard(h_seq, hn, U, BU, A, ETA, KEEP, Q, Kk, VOBS, x, S, P, K,
+                                        halt_tol)
 
         fast = (self.write_at != "obs" and self.use_compile and not trace and halt_tol == 0 and self.momentum == 0
                 and S is not None and self.write == "learned")
@@ -381,7 +382,8 @@ class EnergyLayer(nn.Module):
         err = v - torch.einsum("bhvk,bhk->bhv", S, k)
         return S + (eta[..., None] * err).unsqueeze(-1) * k.unsqueeze(-2)
 
-    def _forward_picard(self, h_seq, hn, U, BU, A, ETA, KEEP, Q, Kk, VOBS, x0, S, P, K):
+    def _forward_picard(self, h_seq, hn, U, BU, A, ETA, KEEP, Q, Kk, VOBS, x0, S, P, K,
+                        halt_tol: float = 0.0):
         """Parallel-in-time inner clock.
 
         Write x_t = μ_t + δ_t with μ_t = a_t x_{t-1} + B u_t. One sweep evaluates ∂E/∂x
@@ -418,6 +420,21 @@ class EnergyLayer(nn.Module):
 
         X = X0 = scan(BU)                       # K=0: the amortized guess
         Uf = U.reshape(Bsz * T, -1)
+        if halt_tol > 0:
+            # adaptive inner clock, per position: a token stops descending once its
+            # ‖∂E/∂x‖/√d < tol (its δ_t is held; μ_t still follows the moving x_{t-1})
+            active = torch.ones(Bsz, T, 1, device=X.device, dtype=X.dtype)
+            nsteps = torch.zeros(Bsz, T, device=X.device)
+            for _ in range(K):
+                g = self._grad_at(X, x0, A, BU, Uf, R, P, Bsz, T)
+                res = g.norm(dim=-1, keepdim=True) / math.sqrt(self.d)
+                active = active * (res >= halt_tol).to(X.dtype)
+                if not active.any():
+                    break
+                nsteps += active.squeeze(-1)
+                X = self._sweep(X, x0, A, BU, Uf, R, P, scan, Bsz, T, g=g, mask=active)
+            steps = list(nsteps.unbind(1))
+            return self._readout(h_seq, hn, X, steps, None, X[:, -1], S, False)
         nograd = K - self.grad_sweeps if (self.grad_sweeps > 0 and self.training) else 0
         for i in range(K):
             if i == nograd and nograd > 0:
@@ -428,13 +445,23 @@ class EnergyLayer(nn.Module):
         steps = [torch.full((Bsz,), float(K), device=h_seq.device)] * T
         return self._readout(h_seq, hn, X, steps, None, X[:, -1], S, False)
 
-    def _sweep(self, X, x0, A, BU, Uf, R, P, scan, Bsz, T):
-        """One parallel descent sweep on E for all t, then re-solve x_t = μ_t + δ_t by the scan."""
+    def _grad_at(self, X, x0, A, BU, Uf, R, P, Bsz, T):
         Xprev = torch.cat([x0.unsqueeze(1), X[:, :-1]], 1)
         MU = A * Xprev + BU
         g, _ = self.grad_E(X.reshape(Bsz * T, -1), Uf, MU.reshape(Bsz * T, -1), R, P, need_E=False)
-        delta = X - P["alpha"] * g.view_as(X) - MU
-        return scan(BU + delta)
+        return g.view_as(X)
+
+    def _sweep(self, X, x0, A, BU, Uf, R, P, scan, Bsz, T, g=None, mask=None):
+        """One parallel descent sweep on E for all t, then re-solve x_t = μ_t + δ_t by the scan."""
+        Xprev = torch.cat([x0.unsqueeze(1), X[:, :-1]], 1)
+        MU = A * Xprev + BU
+        if g is None:
+            g, _ = self.grad_E(X.reshape(Bsz * T, -1), Uf, MU.reshape(Bsz * T, -1), R, P, need_E=False)
+            g = g.view_as(X)
+        step = P["alpha"] * g
+        if mask is not None:
+            step = step * mask
+        return scan(BU + X - step - MU)
 
     def _readout(self, h_seq, hn, xs, steps_all, en_all, x, S, trace):
         Bsz, T, _ = h_seq.shape
