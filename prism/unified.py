@@ -49,6 +49,44 @@ def rms_norm(x: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
     return x * x.pow(2).mean(-1, keepdim=True).add(eps).rsqrt()
 
 
+def _token_step(x, S, u, bu, a, q, k, eta, keep,
+                W1w, W1b, W2w, W2b, Wv, pi1, pi2, pi3, alpha, lam: float,
+                K: int, read: bool, write_evidence: bool):
+    """One outer-clock tick for one layer: K descent steps on E, then one write.
+
+    Pure tensor function (no module state) so torch.compile can fuse it.
+    Shapes: x [B,d], S [B,H,dv,dk], q/k [B,H,dk], eta/keep [B,H].
+    """
+    B = x.shape[0]
+    mu = a * x + bu
+    xx = mu
+    R = torch.einsum("bhvk,bhk->bhv", S, q).reshape(B, -1) if (read and K > 0) else None
+    for _ in range(K):
+        h = torch.tanh(xx @ W1w.t() + W1b)
+        eps = u - (h @ W2w.t() + W2b)
+        g = -((((pi1 * eps) @ W2w) * (1 - h * h)) @ W1w)
+        if R is not None:
+            g = g + (pi2 * (xx @ Wv.t() - R)) @ Wv
+        g = g + pi3 * (xx - mu) + lam * xx
+        xx = xx - alpha * g
+    src = mu if write_evidence else xx
+    v = (src @ Wv.t()).view_as(q)
+    S = keep[..., None, None] * S
+    err = v - torch.einsum("bhvk,bhk->bhv", S, k)
+    S = S + (eta[..., None] * err).unsqueeze(-1) * k.unsqueeze(-2)
+    return xx, S
+
+
+_COMPILED_STEP = None
+
+
+def compiled_token_step():
+    global _COMPILED_STEP
+    if _COMPILED_STEP is None:
+        _COMPILED_STEP = torch.compile(_token_step, dynamic=False)
+    return _COMPILED_STEP
+
+
 class EnergyLayer(nn.Module):
     """One PRISM-U layer: a token-wise energy-descent cell with fast-weight memory.
 
@@ -74,6 +112,7 @@ class EnergyLayer(nn.Module):
         self.d, self.emb, self.H, self.dh = d, emb, heads, d_head
         self.lam, self.write, self.momentum = lam, write, momentum
         self.write_at = write_at
+        self.use_compile = False                           # set by PRISMU(compile=True)
 
         self.norm_in = nn.LayerNorm(d_model)
         self.read_memory = True                            # False → ablate memory read (eval)
@@ -120,9 +159,9 @@ class EnergyLayer(nn.Module):
             nn.init.normal_(self.out_v.weight, std=0.02 / math.sqrt(2))
 
     # ---------------------------------------------------------------- #
-    def init_state(self, B: int, device) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
-        x = torch.zeros(B, self.d, device=device)
-        S = (torch.zeros(B, self.H, self.dh, self.dh, device=device)
+    def init_state(self, B: int, device, dtype=torch.float32) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
+        x = torch.zeros(B, self.d, device=device, dtype=dtype)
+        S = (torch.zeros(B, self.H, self.dh, self.dh, device=device, dtype=dtype)
              if self.write != "none" else None)
         return x, S
 
@@ -134,7 +173,7 @@ class EnergyLayer(nn.Module):
             alpha=torch.sigmoid(self.alpha_logit),
         )
 
-    def grad_E(self, x, u, mu, R, P):
+    def grad_E(self, x, u, mu, R, P, need_E: bool = True):
         """∂E/∂x, computed in closed form (no double backward), plus the energy."""
         B = x.shape[0]
         z = self.W1(x)
@@ -142,15 +181,17 @@ class EnergyLayer(nn.Module):
         eps_in = u - self.W2(h)                                   # u − g(x)
         w = (P["pi1"] * eps_in) @ self.W2.weight                  # W2ᵀ Π1 ε
         g = -((w * (1 - h * h)) @ self.W1.weight)                 # −J_gᵀ Π1 ε
-        E = 0.5 * (P["pi1"] * eps_in * eps_in).sum(-1)
-
-        if R is not None:                                         # memory term
-            r = P["pi2"] * (self.Wv(x) - R)                       # Π2 (W_v x − S q_t)
-            g = g + r @ self.Wv.weight
-            E = E + 0.5 * (r * (self.Wv(x) - R)).sum(-1)
-
         dp = x - mu
+        if R is not None:                                         # memory term
+            dv = self.Wv(x) - R                                   # W_v x − S q_t
+            r = P["pi2"] * dv
+            g = g + r @ self.Wv.weight
         g = g + P["pi3"] * dp + self.lam * x
+        if not need_E:
+            return g, None
+        E = 0.5 * (P["pi1"] * eps_in * eps_in).sum(-1)
+        if R is not None:
+            E = E + 0.5 * (r * dv).sum(-1)
         E = E + 0.5 * (P["pi3"] * dp * dp).sum(-1) + 0.5 * self.lam * (x * x).sum(-1)
         return g, E
 
@@ -165,7 +206,7 @@ class EnergyLayer(nn.Module):
         energies: List[torch.Tensor] = []
         v = torch.zeros_like(x) if self.momentum > 0 else None
         for _ in range(K):
-            g, E = self.grad_E(x, u, mu, R, P)
+            g, E = self.grad_E(x, u, mu, R, P, need_E=trace)
             if trace:
                 energies.append(E.detach())
             dx = P["alpha"] * g
@@ -214,8 +255,25 @@ class EnergyLayer(nn.Module):
             Q, Kk = F.normalize(q, dim=-1), F.normalize(k, dim=-1)
             if self.write == "frozen":
                 Kk = Kk.detach()
-        x, S = state if state is not None else self.init_state(Bsz, h_seq.device)
+        x, S = state if state is not None else self.init_state(Bsz, h_seq.device, h_seq.dtype)
         P = self._params()
+
+        fast = (self.use_compile and not trace and halt_tol == 0 and self.momentum == 0
+                and S is not None and self.write == "learned")
+        if fast:
+            step = compiled_token_step()
+            W = (self.W1.weight, self.W1.bias, self.W2.weight, self.W2.bias, self.Wv.weight,
+                 P["pi1"], P["pi2"], P["pi3"], P["alpha"], self.lam)
+            xs = []
+            for t in range(T):
+                x, S = step(x, S, U[:, t], BU[:, t], A[:, t], Q[:, t], Kk[:, t],
+                            ETA[:, t], KEEP[:, t], *W, K, self.read_memory,
+                            self.write_at == "evidence")
+                xs.append(x)
+                if tbptt and (t + 1) % tbptt == 0:
+                    x, S = x.detach(), S.detach()
+            steps_all = [torch.full((Bsz,), float(K), device=h_seq.device)] * T
+            return self._readout(h_seq, hn, xs, steps_all, None, x, S, trace)
 
         xs, steps_all, en_all = [], [], []
         for t in range(T):
@@ -236,6 +294,10 @@ class EnergyLayer(nn.Module):
             if tbptt and (t + 1) % tbptt == 0:
                 x = x.detach()
                 S = S.detach() if S is not None else None
+        return self._readout(h_seq, hn, xs, steps_all, en_all, x, S, trace)
+
+    def _readout(self, h_seq, hn, xs, steps_all, en_all, x, S, trace):
+        Bsz, T, _ = h_seq.shape
         X = torch.stack(xs, 1)
         y = self.out_proj(rms_norm(X))
         if self.readout_v:
@@ -253,13 +315,15 @@ class PRISMU(nn.Module):
 
     def __init__(self, vocab_size: int, d_model: int = 128, n_layers: int = 2,
                  K: int = 4, K_train: Optional[Tuple[int, int]] = None,
-                 tie_embeddings: bool = True, **layer_kw):
+                 tie_embeddings: bool = True, compile: bool = False, **layer_kw):
         super().__init__()
         self.vocab_size, self.K = vocab_size, K
         self.K_train = K_train if K_train is not None else (K, K)
         self.embed = nn.Embedding(vocab_size, d_model)
         nn.init.normal_(self.embed.weight, std=0.02)
         self.layers = nn.ModuleList([EnergyLayer(d_model, **layer_kw) for _ in range(n_layers)])
+        for l in self.layers:
+            l.use_compile = compile
         self.norm_f = nn.LayerNorm(d_model)
         self.head = nn.Linear(d_model, vocab_size, bias=False)
         if tie_embeddings:

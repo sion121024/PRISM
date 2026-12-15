@@ -38,6 +38,37 @@ def build(name, cfg):
     raise ValueError(name)
 
 
+class _Logits(torch.nn.Module):
+    def __init__(self, m, K):
+        super().__init__()
+        self.m, self.K = m, K
+
+    def forward(self, tokens):
+        kw = {} if self.K is None else {"K": self.K}
+        return self.m(tokens, **kw)["logits"]
+
+
+class GraphedTrainer:
+    """Whole forward+backward as one CUDA graph per thinking budget K (static shapes).
+
+    Removes the kernel-launch bottleneck of token-sequential models. Applied to
+    every model alike (baselines get a single graph with K=None).
+    """
+
+    def __init__(self, model, example):
+        self.model = model
+        self.graphs = {}
+        self.example = example
+        self.is_prism = isinstance(model, PRISMU)
+
+    def __call__(self, tokens):
+        K = self.model.sample_K() if self.is_prism else None
+        if K not in self.graphs:
+            self.graphs[K] = torch.cuda.make_graphed_callables(
+                _Logits(self.model, K), (self.example,), num_warmup_iters=3)
+        return self.graphs[K](tokens)
+
+
 def batches(data, B, T, gen):
     idx = torch.randint(0, len(data) - T - 1, (B,), generator=gen)
     return torch.stack([data[i:i + T + 1] for i in idx.tolist()])
@@ -85,6 +116,8 @@ def main():
     p.add_argument("--k_sweep", default="0,1,2,4,8")
     p.add_argument("--data_dir", default="")
     p.add_argument("--out", default="results_lm.json")
+    p.add_argument("--no_graph", action="store_true")
+    p.add_argument("--no_compile", action="store_true")
     p.add_argument("--smoke", action="store_true")
     cfg = p.parse_args()
     if cfg.smoke:
@@ -115,6 +148,14 @@ def main():
         torch.manual_seed(0)
         gen = torch.Generator().manual_seed(0)
         model = build(name, cfg).to(device)
+        if isinstance(model, PRISMU) and device.type == "cuda" and not cfg.no_compile:
+            for l in model.layers:
+                l.use_compile = True
+        trainer = None
+        if device.type == "cuda" and not cfg.no_graph:
+            model.train()
+            trainer = GraphedTrainer(model, torch.zeros(cfg.batch_size, cfg.block,
+                                                         dtype=torch.long, device=device))
         opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=0.01, betas=(0.9, 0.95))
         sch = torch.optim.lr_scheduler.OneCycleLR(opt, cfg.lr, total_steps=cfg.steps, pct_start=0.05)
         st = model.state_floats() if hasattr(model, "state_floats") else None
@@ -123,8 +164,8 @@ def main():
         for step in range(1, cfg.steps + 1):
             model.train()
             b = batches(train, cfg.batch_size, cfg.block, gen).to(device)
-            out = model(b[:, :-1])
-            loss = F.cross_entropy(out["logits"].reshape(-1, 256), b[:, 1:].reshape(-1))
+            logits = trainer(b[:, :-1].contiguous()) if trainer else model(b[:, :-1])["logits"]
+            loss = F.cross_entropy(logits.reshape(-1, 256), b[:, 1:].reshape(-1))
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
