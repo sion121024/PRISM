@@ -23,14 +23,14 @@ class GraphedTrainer:
     Falls back to eager on CPU or for a batch with a different shape.
     """
 
-    def __init__(self, model, batch_shape, device):
+    def __init__(self, model, batch_shape, device, compile: bool = True):
         self.model = model
         self.graphs = {}
         self.shape = tuple(batch_shape)
         self.on = device.type == "cuda"
         self.example = torch.zeros(self.shape, dtype=torch.long, device=device)
         self.is_prism = isinstance(model, PRISMU)
-        if self.is_prism and self.on:
+        if self.is_prism and self.on and compile:
             for l in model.layers:
                 l.use_compile = True
 

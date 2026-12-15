@@ -435,6 +435,11 @@ class EnergyLayer(nn.Module):
                 X = self._sweep(X, x0, A, BU, Uf, R, P, scan, Bsz, T, g=g, mask=active)
             steps = list(nsteps.unbind(1))
             return self._readout(h_seq, hn, X, steps, None, X[:, -1], S, False)
+        if self.use_compile and SCAN_IMPL == "log" and self.grad_sweeps == 0 and X.is_cuda:
+            # fuse all K sweeps (grad_E + scan) into a few kernels
+            X = _compiled_sweeps()(self, X, x0, A, logA, BU, Uf, R, P, K, Bsz, T)
+            steps = [torch.full((Bsz,), float(K), device=h_seq.device)] * T
+            return self._readout(h_seq, hn, X, steps, None, X[:, -1], S, False)
         nograd = K - self.grad_sweeps if (self.grad_sweeps > 0 and self.training) else 0
         for i in range(K):
             if i == nograd and nograd > 0:
@@ -475,6 +480,23 @@ class EnergyLayer(nn.Module):
         if trace:
             info["energy"] = torch.stack(en_all, 1)     # [B, T, K+1]
         return h_seq + out, (x, S), info
+
+
+def _picard_sweeps(layer, X, x0, A, logA, BU, Uf, R, P, K: int, Bsz: int, T: int):
+    for _ in range(K):
+        X = layer._sweep(X, x0, A, BU, Uf, R, P, lambda b: linear_scan(logA, b, x0), Bsz, T)
+    return X
+
+
+_COMPILED_SWEEPS = None
+
+
+def _compiled_sweeps():
+    global _COMPILED_SWEEPS
+    if _COMPILED_SWEEPS is None:
+        torch._dynamo.config.cache_size_limit = max(torch._dynamo.config.cache_size_limit, 64)  # one graph per (K, shape)
+        _COMPILED_SWEEPS = torch.compile(_picard_sweeps, dynamic=False)
+    return _COMPILED_SWEEPS
 
 
 class PRISMU(nn.Module):

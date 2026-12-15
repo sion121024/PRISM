@@ -14,10 +14,10 @@ from prism.train_utils import GraphedTrainer
 from baselines.seq_models import MambaLM, GatedDeltaLM, TransformerLM
 
 
-def bench(model, B, T, device, iters):
+def bench(model, B, T, device, iters, compile=True):
     model.to(device).train()
     opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
-    tr = GraphedTrainer(model, (B, T), device)
+    tr = GraphedTrainer(model, (B, T), device, compile=compile)
     x = torch.randint(0, 256, (B, T + 1), device=device)
     times = []
     for i in range(iters + 4):
@@ -53,6 +53,7 @@ def main():
     # (name, scan impl, memory chunk, ctor)
     rows = [
         ("prismu seq K=4", "log", 32, lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **kw)),
+        ("prismu picard K=4 c32 nocompile", "log", -32, lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic)),
         ("prismu picard K=4 memloop", "log", 0, lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic)),
         ("prismu picard K=4 chunk32", "log", 32, lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic)),
         ("prismu picard K=4 chunk64", "log", 64, lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic)),
@@ -64,12 +65,12 @@ def main():
         (f"mamba d={mb_d}", "log", 32, lambda: MambaLM(256, mb_d, 3)),
     ]
     for name, scan, chunk, mk in rows:
-        U.SCAN_IMPL, U.MEM_CHUNK = scan, chunk
+        U.SCAN_IMPL, U.MEM_CHUNK = scan, abs(chunk)
         torch.manual_seed(0)
         m = mk()
         t0 = time.time()
         try:
-            s = bench(m, a.B, a.T, dev, a.iters)
+            s = bench(m, a.B, a.T, dev, a.iters, compile=chunk >= 0)
             print(f"{name:32s} params={m.num_params():>9,}  {s*1000:8.1f} ms/step  "
                   f"{a.B*a.T/s:9.0f} tok/s  (setup {time.time()-t0:.0f}s)", flush=True)
         except Exception as e:
