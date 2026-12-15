@@ -21,6 +21,9 @@ def build(name, cfg):
     V = 256
     common = dict(d=cfg.d, emb=cfg.emb, heads=cfg.heads, d_head=cfg.d_head,
                   dec_hidden=cfg.dec_hidden)
+    if name == "prismu_selfwrite":
+        return PRISMU(V, cfg.d_model, cfg.layers, K=cfg.K, K_train=(1, cfg.K),
+                      write_at="state", **common)
     if name == "prismu":
         return PRISMU(V, cfg.d_model, cfg.layers, K=cfg.K, K_train=(1, cfg.K), **common)
     if name == "prismu_k0":
@@ -80,6 +83,7 @@ def main():
     p.add_argument("--gdn_d", type=int, default=0)
     p.add_argument("--mamba_d", type=int, default=0)
     p.add_argument("--k_sweep", default="0,1,2,4,8")
+    p.add_argument("--data_dir", default="")
     p.add_argument("--out", default="results_lm.json")
     p.add_argument("--smoke", action="store_true")
     cfg = p.parse_args()
@@ -90,7 +94,13 @@ def main():
         cfg.device = "cpu"
     device = torch.device(cfg.device)
 
-    tr, va = load_enwik8_split(cfg.n_train, cfg.n_val)
+    if cfg.data_dir:
+        with open(f"{cfg.data_dir}/enwik8-train.txt", "rb") as f:
+            tr = f.read(cfg.n_train)
+        with open(f"{cfg.data_dir}/enwik8-valid.txt", "rb") as f:
+            va = f.read(cfg.n_val)
+    else:
+        tr, va = load_enwik8_split(cfg.n_train, cfg.n_val)
     train = torch.frombuffer(bytearray(tr), dtype=torch.uint8).long()
     val = torch.frombuffer(bytearray(va), dtype=torch.uint8).long()
 
@@ -126,7 +136,7 @@ def main():
                       f"val_bpc={bpc:.4f} ({time.time()-t0:.0f}s)", flush=True)
         run = {"model": name, "params": model.num_params(), "state_floats": st,
                "val_bpc": curve[-1][1], "curve": curve, "train_sec": round(time.time() - t0, 1)}
-        if name.startswith("prismu") and name != "prismu_k0":
+        if name in ("prismu", "prismu_frozen", "prismu_selfwrite"):
             run["k_sweep"] = {k: round(eval_bpc(model, val, cfg, device, K=int(k))[0], 4)
                               for k in cfg.k_sweep.split(",")}
             run["halting"] = {}
