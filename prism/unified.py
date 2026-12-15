@@ -50,6 +50,49 @@ def rms_norm(x: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
 
 
 SCAN_IMPL = "log"        # "log" (parallel, Heinsen) | "loop" (sequential elementwise)
+MEM_CHUNK = 32   # picard outer clock: chunk size of the parallel delta rule (0 = token loop)
+
+
+def chunk_delta_rule(S0, Q, Kk, V, eta, keep, C: int = 32):
+    """Outer clock in parallel: the gated delta rule S_t = keep_t S_{t-1} + η_t (v_t − keep_t S_{t-1} k_t) k_tᵀ
+    with reads r_t = S_{t-1} q_t, evaluated chunkwise (WY form, as in DeltaNet).
+
+    S0 [B,H,dv,dk]; Q,Kk [B,T,H,dk]; V [B,T,H,dv]; eta,keep [B,T,H]. Returns (R [B,T,H,dv], S_T).
+    Exactly equal to the token loop; T/C sequential steps instead of T.
+    """
+    Bsz, T, H, dk = Kk.shape
+    pad = (-T) % C
+    if pad:   # padded tokens: keep=1, η=0, k=q=0 -> no effect on S, reads discarded
+        Q, Kk, V = (F.pad(z, (0, 0, 0, 0, 0, pad)) for z in (Q, Kk, V))
+        eta = F.pad(eta, (0, 0, 0, pad))
+        keep = F.pad(keep, (0, 0, 0, pad), value=1.0)
+    N = (T + pad) // C
+    # -> [B,H,N,C,*]
+    q, k, v = (z.view(Bsz, N, C, H, -1).permute(0, 3, 1, 2, 4) for z in (Q, Kk, V))
+    b = eta.view(Bsz, N, C, H).permute(0, 3, 1, 2)
+    c = torch.log(keep.clamp_min(1e-30)).view(Bsz, N, C, H).permute(0, 3, 1, 2).cumsum(-1)  # log γ_i
+    diff = c.unsqueeze(-1) - c.unsqueeze(-2)                                 # log γ_i/γ_j
+    strict = torch.ones(C, C, dtype=torch.bool, device=Kk.device).tril(-1)
+    decay = torch.where(strict, diff, torch.full_like(diff, -float("inf"))).exp()  # j<i
+    L = b.unsqueeze(-1) * decay * (k @ k.transpose(-1, -2))
+    IL = L + torch.eye(C, dtype=L.dtype, device=L.device)
+    gam = c.exp()
+    W = torch.linalg.solve_triangular(IL, b.unsqueeze(-1) * v, upper=False, unitriangular=True)
+    Wk = torch.linalg.solve_triangular(IL, (b * gam).unsqueeze(-1) * k, upper=False, unitriangular=True)
+    # reads use S_{i-1}: decay γ_{i-1}/γ_j for j<i, and γ_{i-1} on S0
+    c_prev = F.pad(c, (1, 0))[..., :-1]
+    rdecay = torch.where(strict, c_prev.unsqueeze(-1) - c.unsqueeze(-2),
+                         torch.full_like(diff, -float("inf"))).exp()
+    QK = rdecay * (q @ k.transpose(-1, -2))
+    tail = (c[..., -1:] - c).exp()                                         # γ_C/γ_j
+    S, Rs = S0, []
+    for n in range(N):
+        U = W[:, :, n] - Wk[:, :, n] @ S.transpose(-1, -2)                 # [B,H,C,dv]
+        Rs.append(c_prev[:, :, n].exp().unsqueeze(-1) * (q[:, :, n] @ S.transpose(-1, -2))
+                  + QK[:, :, n] @ U)
+        S = gam[:, :, n, -1, None, None] * S + (U * tail[:, :, n].unsqueeze(-1)).transpose(-1, -2) @ k[:, :, n]
+    R = torch.stack(Rs, 2).permute(0, 2, 3, 1, 4).reshape(Bsz, N * C, H, -1)[:, :T]
+    return R, S
 
 
 def linear_scan(log_a: torch.Tensor, b: torch.Tensor, x0: torch.Tensor) -> torch.Tensor:
@@ -348,12 +391,16 @@ class EnergyLayer(nn.Module):
         Bsz, T, _ = h_seq.shape
         R = None
         if S is not None:
-            Rs = []
-            for t in range(T):
-                Rs.append(torch.einsum("bhvk,bhk->bhv", S, Q[:, t]))
-                S = self._write_obs(S, VOBS[:, t], Kk[:, t], ETA[:, t], KEEP[:, t])
+            if MEM_CHUNK > 0:   # chunkwise-parallel outer clock (exact)
+                Rt, S = chunk_delta_rule(S, Q, Kk, VOBS, ETA, KEEP, MEM_CHUNK)
+            else:
+                Rs = []
+                for t in range(T):
+                    Rs.append(torch.einsum("bhvk,bhk->bhv", S, Q[:, t]))
+                    S = self._write_obs(S, VOBS[:, t], Kk[:, t], ETA[:, t], KEEP[:, t])
+                Rt = torch.stack(Rs, 1)
             if self.read_memory and K > 0:
-                R = torch.stack(Rs, 1).reshape(Bsz * T, -1)
+                R = Rt.reshape(Bsz * T, -1)
 
         logA = self._logA
 

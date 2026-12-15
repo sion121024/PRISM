@@ -4,7 +4,7 @@ Training-step wall-clock, every model under the same CUDA-graph trainer (fair).
   python bench_speed.py --device cuda
 """
 
-import argparse, time
+import argparse, gc, time
 import torch
 import torch.nn.functional as F
 
@@ -40,31 +40,56 @@ def main():
     p.add_argument("--B", type=int, default=64)
     p.add_argument("--T", type=int, default=128)
     p.add_argument("--iters", type=int, default=10)
+    p.add_argument("--profile", action="store_true")
     a = p.parse_args()
     dev = torch.device(a.device if (a.device != "cuda" or torch.cuda.is_available()) else "cpu")
     kw = dict(d=256, emb=128, heads=4, d_head=32, dec_hidden=256)
     pic = dict(kw, solver="picard", write_at="obs")
+    target = PRISMU(256, 256, 3, **pic).num_params()
+    match = lambda cls: min(range(64, 1025, 8), key=lambda d: abs(cls(d).num_params() - target))
+    tf_d = match(lambda d: TransformerLM(256, d, 3))
+    gdn_d = match(lambda d: GatedDeltaLM(256, d, 3, 4, 32))
+    mb_d = match(lambda d: MambaLM(256, d, 3))
+    # (name, scan impl, memory chunk, ctor)
     rows = [
-        ("prismu seq K=4", "log", lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **kw)),
-        ("prismu picard K=4 logscan", "log", lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic)),
-        ("prismu picard K=4 loopscan", "loop", lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic)),
-        ("prismu picard K=2 logscan", "log", lambda: PRISMU(256, 256, 3, K=2, K_train=(2, 2), **pic)),
-        ("transformer", "log", lambda: TransformerLM(256, 304, 3)),
-        ("gdn", "log", lambda: GatedDeltaLM(256, 344, 3, 4, 32)),
-        ("mamba", "log", lambda: MambaLM(256, 256, 3)),
+        ("prismu seq K=4", "log", 32, lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **kw)),
+        ("prismu picard K=4 memloop", "log", 0, lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic)),
+        ("prismu picard K=4 chunk32", "log", 32, lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic)),
+        ("prismu picard K=4 chunk64", "log", 64, lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic)),
+        ("prismu picard K=4 c32 loopscan", "loop", 32, lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic)),
+        ("prismu picard K=2 chunk32", "log", 32, lambda: PRISMU(256, 256, 3, K=2, K_train=(2, 2), **pic)),
+        ("prismu picard K=1 chunk32", "log", 32, lambda: PRISMU(256, 256, 3, K=1, K_train=(1, 1), **pic)),
+        (f"transformer d={tf_d}", "log", 32, lambda: TransformerLM(256, tf_d, 3)),
+        (f"gdn d={gdn_d}", "log", 32, lambda: GatedDeltaLM(256, gdn_d, 3, 4, 32)),
+        (f"mamba d={mb_d}", "log", 32, lambda: MambaLM(256, mb_d, 3)),
     ]
-    for name, scan, mk in rows:
-        U.SCAN_IMPL = scan
+    for name, scan, chunk, mk in rows:
+        U.SCAN_IMPL, U.MEM_CHUNK = scan, chunk
         torch.manual_seed(0)
         m = mk()
         t0 = time.time()
         try:
             s = bench(m, a.B, a.T, dev, a.iters)
-            print(f"{name:28s} params={m.num_params():>9,}  {s*1000:8.1f} ms/step  "
+            print(f"{name:32s} params={m.num_params():>9,}  {s*1000:8.1f} ms/step  "
                   f"{a.B*a.T/s:9.0f} tok/s  (setup {time.time()-t0:.0f}s)", flush=True)
         except Exception as e:
-            print(f"{name:28s} FAILED {type(e).__name__}: {str(e)[:300]}", flush=True)
+            print(f"{name:32s} FAILED {type(e).__name__}: {str(e)[:300]}", flush=True)
+        del m; gc.collect()
+        if dev.type == "cuda":
+            torch.cuda.empty_cache()
 
+    if a.profile and dev.type == "cuda":
+        # where does a picard training step spend its GPU time? (eager, no graph)
+        U.SCAN_IMPL, U.MEM_CHUNK = "log", 32
+        m = PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic).to(dev).train()
+        x = torch.randint(0, 256, (a.B, a.T + 1), device=dev)
+        for _ in range(2):
+            F.cross_entropy(m(x[:, :-1])["logits"].reshape(-1, 256), x[:, 1:].reshape(-1)).backward()
+        from torch.profiler import profile, ProfilerActivity
+        with profile(activities=[ProfilerActivity.CUDA, ProfilerActivity.CPU]) as prof:
+            F.cross_entropy(m(x[:, :-1])["logits"].reshape(-1, 256), x[:, 1:].reshape(-1)).backward()
+            torch.cuda.synchronize()
+        print(prof.key_averages().table(sort_by="cuda_time_total", row_limit=25), flush=True)
 
 if __name__ == "__main__":
     main()
