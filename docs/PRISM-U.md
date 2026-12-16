@@ -153,6 +153,11 @@ fp64 오차 1e-15로 일치). 적응적 정지도 병렬 해법 안에서 위치
 
 K=0(상각 추측) 2.44–2.86 → K=1 1.79: 언어에서도 사고(하강)가 0.7–1.1 bpc를 만든다.
 
+- K_train=1 고정: 1.772 (526s) — 동일 step 최고지만 K≠1에서 붕괴(K=2 3.15): 내부시계가 한 칸에 과적합.
+  이중시계를 유지하려면 K_train 범위 학습(1–2)이 필요하다.
+- **wall-clock 매칭(정직 기록)**: Transformer 12000 step(604s) **1.721** vs PRISM-U 1.772(526s)/1.785(625s).
+  같은 시간이면 char-LM은 Transformer가 이긴다. PRISM-U의 우위는 step·파라미터당 품질과 회상 용량.
+
 **속도** (T4, B64 T128, 같은 CUDA Graph 트레이너, ms/step): PRISM-U Picard K=4
 394(기억 토큰 루프) → 251(청크 병렬) → **160**(K sweep 전체 torch.compile 융합), K=2 122, K=1 102 ·
 GDN 244 · Mamba 495 · Transformer **47**. GDN·Mamba보다 빠르지만 Transformer 대비 2–3배 느리다.
