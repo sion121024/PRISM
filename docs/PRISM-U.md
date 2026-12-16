@@ -315,6 +315,8 @@ PRISM-U는 train 1.46–1.54 / val 1.55–1.56까지 계속 내려간다 — 각
 같은 조건(seed 1, 3000 step, lr 3e-3) 전체: **PRISM-U 1.559** / Transformer 1.866 / Mamba 1.856 / GDN 2.137.
 단, CPU 벽시계는 Transformer 585 s vs PRISM 4530 s(~8×; CPU 로그 스캔·반복 탓, GPU 비율은 ~1.5×) —
 step 동일 비교에서의 승리이며, 벽시계 동일 비교는 별도 기록.
+벽시계 보정: Transformer를 더 오래 — 6000 step(1208 s) 1.789, 12000 step(2358 s) 1.722.
+PRISM 3000 step(4530 s) 1.559는 Transformer가 절반의 CPU 시간에 도달한 값보다 0.16 낮다.
 
 ## 4. 정리 문서의 질문에 대한 현재 답
 
