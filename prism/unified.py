@@ -49,8 +49,10 @@ def rms_norm(x: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
     return x * x.pow(2).mean(-1, keepdim=True).add(eps).rsqrt()
 
 
-SCAN_IMPL = "log"        # "log" (parallel, Heinsen) | "loop" (sequential elementwise)
+SCAN_IMPL = "auto"       # "auto" (triton on CUDA, else log) | "triton" | "log" (parallel, Heinsen) | "loop"
 SCAN_CHUNK = 64  # picard inner solve: two-level scan for T > 2·SCAN_CHUNK (0 = flat)
+from .scan_triton import HAVE_TRITON, triton_scan
+
 MEM_CHUNK = -1   # -1 = auto (64 up to T=4096, else 128; T4-measured) · picard outer clock: chunk size of the parallel delta rule (0 = token loop)
 
 
@@ -88,12 +90,17 @@ def chunk_delta_rule(S0, Q, Kk, V, eta, keep, C: int = 32):
                          torch.full_like(diff, -float("inf"))).exp()
     QK = rdecay * (q @ k.transpose(-1, -2))
     tail = (c[..., -1:] - c).exp()                                         # γ_C/γ_j
+    # split the chunk axis once: indexing [:, :, n] inside the loop would make every
+    # backward step materialize a full-size zero gradient (O(N²) memory traffic)
+    Wn, Wkn, qn, QKn, kn = (z.unbind(2) for z in (W, Wk, q, QK, k))
+    rs0 = c_prev.exp().unsqueeze(-1).unbind(2)                            # γ_{i-1} on S0
+    gC = gam[..., -1].unbind(2)                                           # γ_C per chunk
+    tl_ = tail.unsqueeze(-1).unbind(2)
     S, Rs = S0, []
     for n in range(N):
-        U = W[:, :, n] - Wk[:, :, n] @ S.transpose(-1, -2)                 # [B,H,C,dv]
-        Rs.append(c_prev[:, :, n].exp().unsqueeze(-1) * (q[:, :, n] @ S.transpose(-1, -2))
-                  + QK[:, :, n] @ U)
-        S = gam[:, :, n, -1, None, None] * S + (U * tail[:, :, n].unsqueeze(-1)).transpose(-1, -2) @ k[:, :, n]
+        U = Wn[n] - Wkn[n] @ S.transpose(-1, -2)                           # [B,H,C,dv]
+        Rs.append(rs0[n] * (qn[n] @ S.transpose(-1, -2)) + QKn[n] @ U)
+        S = gC[n][..., None, None] * S + (U * tl_[n]).transpose(-1, -2) @ kn[n]
     R = torch.stack(Rs, 2).permute(0, 2, 3, 1, 4).reshape(Bsz, N * C, H, -1)[:, :T]
     return R, S
 
@@ -106,6 +113,8 @@ def linear_scan(log_a: torch.Tensor, b: torch.Tensor, x0: torch.Tensor) -> torch
     c = cumsum(log a). Signed b is split into positive / negative parts so every
     sum is a stable logcumsumexp. log_a: [B,T,d] (≤ 0), b: [B,T,d], x0: [B,d].
     """
+    if SCAN_IMPL in ("auto", "triton") and b.is_cuda and HAVE_TRITON:
+        return triton_scan(log_a.float().exp(), b.float(), x0.float())
     log_a, b, x0 = log_a.float(), b.float(), x0.float()
     T = log_a.shape[1]
     if SCAN_CHUNK and T > 2 * SCAN_CHUNK:
@@ -442,7 +451,7 @@ class EnergyLayer(nn.Module):
         logA = self._logA
 
         def scan(b):
-            if SCAN_IMPL == "log":
+            if SCAN_IMPL != "loop":
                 return linear_scan(logA, b, x0)
             h, out = x0, []
             for t in range(T):
@@ -467,7 +476,7 @@ class EnergyLayer(nn.Module):
                 X = self._sweep(X, x0, A, BU, Uf, R, P, scan, Bsz, T, g=g, mask=active)
             steps = list(nsteps.unbind(1))
             return self._readout(h_seq, hn, X, steps, None, X[:, -1], S, False)
-        if (self.use_compile and self.training and SCAN_IMPL == "log" and self.grad_sweeps == 0
+        if (self.use_compile and self.training and SCAN_IMPL != "loop" and self.grad_sweeps == 0
                 and X.is_cuda and not _COMPILE_BROKEN):
             # fuse all K sweeps (grad_E + scan) into a few kernels (training shapes only)
             try:

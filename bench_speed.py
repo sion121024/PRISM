@@ -63,6 +63,8 @@ def main():
         ("prismu picard K=4 c32 loopscan", "loop", 32, lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic)),
         ("prismu picard K=2 chunk32", "log", 32, lambda: PRISMU(256, 256, 3, K=2, K_train=(2, 2), **pic)),
         ("prismu picard K=1 chunk32", "log", 32, lambda: PRISMU(256, 256, 3, K=1, K_train=(1, 1), **pic)),
+        ("prismu picard K=4 triton", "triton", -1, lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic)),
+        ("prismu picard K=1 triton", "triton", -1, lambda: PRISMU(256, 256, 3, K=1, K_train=(1, 1), **pic)),
         (f"transformer d={tf_d}", "log", 32, lambda: TransformerLM(256, tf_d, 3)),
         (f"gdn d={gdn_d}", "log", 32, lambda: GatedDeltaLM(256, gdn_d, 3, 4, 32)),
         (f"mamba d={mb_d}", "log", 32, lambda: MambaLM(256, mb_d, 3)),
@@ -86,7 +88,7 @@ def main():
 
     if a.profile and dev.type == "cuda":
         # where does a picard training step spend its GPU time? (eager, no graph)
-        U.SCAN_IMPL, U.MEM_CHUNK = "log", -1
+        U.SCAN_IMPL, U.MEM_CHUNK = "auto", -1
         m = PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic).to(dev).train()
         x = torch.randint(0, 256, (a.B, a.T + 1), device=dev)
         for _ in range(2):
