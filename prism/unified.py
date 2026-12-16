@@ -53,13 +53,15 @@ SCAN_IMPL = "log"        # "log" (parallel, Heinsen) | "loop" (sequential elemen
 MEM_CHUNK = 32   # picard outer clock: chunk size of the parallel delta rule (0 = token loop)
 
 
+@torch.autocast("cuda", enabled=False)
 def chunk_delta_rule(S0, Q, Kk, V, eta, keep, C: int = 32):
     """Outer clock in parallel: the gated delta rule S_t = keep_t S_{t-1} + η_t (v_t − keep_t S_{t-1} k_t) k_tᵀ
     with reads r_t = S_{t-1} q_t, evaluated chunkwise (WY form, as in DeltaNet).
 
     S0 [B,H,dv,dk]; Q,Kk [B,T,H,dk]; V [B,T,H,dv]; eta,keep [B,T,H]. Returns (R [B,T,H,dv], S_T).
-    Exactly equal to the token loop; T/C sequential steps instead of T.
+    Exactly equal to the token loop; T/C sequential steps instead of T. Always fp32.
     """
+    S0, Q, Kk, V, eta, keep = (z.float() for z in (S0, Q, Kk, V, eta, keep))
     Bsz, T, H, dk = Kk.shape
     pad = (-T) % C
     if pad:   # padded tokens: keep=1, η=0, k=q=0 -> no effect on S, reads discarded
@@ -95,6 +97,7 @@ def chunk_delta_rule(S0, Q, Kk, V, eta, keep, C: int = 32):
     return R, S
 
 
+@torch.autocast("cuda", enabled=False)
 def linear_scan(log_a: torch.Tensor, b: torch.Tensor, x0: torch.Tensor) -> torch.Tensor:
     """Parallel solve of x_t = a_t ⊙ x_{t-1} + b_t (x_{-1} = x0), all t at once.
 
@@ -102,6 +105,7 @@ def linear_scan(log_a: torch.Tensor, b: torch.Tensor, x0: torch.Tensor) -> torch
     c = cumsum(log a). Signed b is split into positive / negative parts so every
     sum is a stable logcumsumexp. log_a: [B,T,d] (≤ 0), b: [B,T,d], x0: [B,d].
     """
+    log_a, b, x0 = log_a.float(), b.float(), x0.float()
     c = torch.cumsum(log_a, 1)
     tiny = torch.finfo(b.dtype).tiny
     pos = torch.logcumsumexp(torch.log(b.clamp_min(tiny)) - c, 1)

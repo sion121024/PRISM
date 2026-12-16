@@ -94,6 +94,7 @@ def main():
     p.add_argument("--K", type=int, default=4)
     p.add_argument("--K_lo", type=int, default=1)
     p.add_argument("--grad_sweeps", type=int, default=0)
+    p.add_argument("--amp", action="store_true", help="fp16 autocast + GradScaler (CUDA)")
     p.add_argument("--gdn_d", type=int, default=0)
     p.add_argument("--mamba_d", type=int, default=0)
     p.add_argument("--tf_d", type=int, default=0)
@@ -138,10 +139,11 @@ def main():
             if hasattr(l, "grad_sweeps"):
                 l.grad_sweeps = cfg.grad_sweeps
         model.train()
-        trainer = (GraphedTrainer(model, (cfg.batch_size, cfg.block), device)
+        trainer = (GraphedTrainer(model, (cfg.batch_size, cfg.block), device, amp=cfg.amp)
                    if device.type == "cuda" and not cfg.no_graph else None)
         opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=0.01, betas=(0.9, 0.95))
         sch = torch.optim.lr_scheduler.OneCycleLR(opt, cfg.lr, total_steps=cfg.steps, pct_start=0.05)
+        scaler = torch.amp.GradScaler("cuda", enabled=cfg.amp and device.type == "cuda")
         st = model.state_floats() if hasattr(model, "state_floats") else None
         print(f"\n== {name}: params={model.num_params():,} state={st}", flush=True)
         t0, curve = time.time(), []
@@ -151,9 +153,10 @@ def main():
             logits = trainer(b[:, :-1].contiguous()) if trainer else model(b[:, :-1])["logits"]
             loss = F.cross_entropy(logits.reshape(-1, 256), b[:, 1:].reshape(-1))
             opt.zero_grad(set_to_none=True)
-            loss.backward()
+            scaler.scale(loss).backward()
+            scaler.unscale_(opt)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step(); sch.step()
+            scaler.step(opt); scaler.update(); sch.step()
             if step % max(1, cfg.steps // 10) == 0 or step == cfg.steps:
                 bpc, _ = eval_bpc(model, val, cfg, device)
                 curve.append((step, round(bpc, 4)))
