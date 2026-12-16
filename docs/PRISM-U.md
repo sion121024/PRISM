@@ -161,6 +161,9 @@ K=0(상각 추측) 2.44–2.86 → K=1 1.79: 언어에서도 사고(하강)가 0
 **속도** (T4, B64 T128, 같은 CUDA Graph 트레이너, ms/step): PRISM-U Picard K=4
 394(기억 토큰 루프) → 251(청크 병렬) → **160**(K sweep 전체 torch.compile 융합), K=2 122, K=1 102 ·
 GDN 244 · Mamba 495 · Transformer **47**. GDN·Mamba보다 빠르지만 Transformer 대비 2–3배 느리다.
+fp16 autocast(`--amp`, 스캔·기억은 fp32 유지): PRISM-U K=4 117 · K=2 96 · K=1 85 · GDN 239 · Mamba 442 ·
+Transformer **28** — Transformer가 텐서코어 이득을 더 크게 받아 격차는 3–4배. AMP LM 4000 step:
+PRISM-U 1.788(490s) vs Transformer 1.787(127s), 동률.
 
 ## 4. 정리 문서의 질문에 대한 현재 답
 
