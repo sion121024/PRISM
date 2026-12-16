@@ -106,6 +106,37 @@ def chunk_delta_rule(S0, Q, Kk, V, eta, keep, C: int = 32):
 
 
 @torch.autocast("cuda", enabled=False)
+def window_retrieve(Q, Kk, V, beta, W: int):
+    """Episodic memory: one Hopfield retrieval over the last W observations.
+
+    Modern Hopfield energy E_epi(ξ) = −β⁻¹ log Σ_j exp(β k_jᵀ ξ) + ½‖ξ‖²; its CCCP step from the
+    cue q_t is ξ = Σ_j softmax(β k_jᵀ q_t) v_j over the window j ∈ (t−W, t]. The buffer of W
+    (k, v) pairs is a fixed-size state, like S. Q, Kk, V: [B, T, H, dh]; beta: [H] → [B, T, H, dh].
+    Computed blockwise (each block of W queries sees its own block and the previous one): O(T·W).
+    """
+    B, T, H, dh = Q.shape
+    N = -(-T // W)
+    pad = N * W - T
+    def blk(z):
+        z = F.pad(z, (0, 0, 0, 0, 0, pad)).view(B, N, W, H, dh).permute(0, 3, 1, 2, 4)
+        return z                                             # [B, H, N, W, dh]
+    q = blk(Q * beta.view(1, 1, H, 1))
+    k, v = blk(Kk), blk(V)
+    zero = torch.zeros_like(k[:, :, :1])
+    k2 = torch.cat([torch.cat([zero, k[:, :, :-1]], 2), k], 3)      # [B, H, N, 2W, dh]
+    v2 = torch.cat([torch.cat([zero, v[:, :, :-1]], 2), v], 3)
+    i = torch.arange(W, device=Q.device).view(W, 1)
+    j = torch.arange(2 * W, device=Q.device).view(1, 2 * W)
+    m = (j > i) & (j <= i + W)                                       # distance 0..W-1, causal
+    m = m.view(1, W, 2 * W).repeat(N, 1, 1)
+    m[0, :, :W] = False                                              # no block before the first
+    out = F.scaled_dot_product_attention(
+        q.reshape(B, H * N, W, dh), k2.reshape(B, H * N, 2 * W, dh), v2.reshape(B, H * N, 2 * W, dh),
+        attn_mask=m.repeat(H, 1, 1), scale=1.0)
+    out = out.view(B, H, N, W, dh).permute(0, 2, 3, 1, 4).reshape(B, N * W, H, dh)
+    return out[:, :T]
+
+
 def linear_scan(log_a: torch.Tensor, b: torch.Tensor, x0: torch.Tensor) -> torch.Tensor:
     """Parallel solve of x_t = a_t ⊙ x_{t-1} + b_t (x_{-1} = x0), all t at once.
 
@@ -207,7 +238,7 @@ class EnergyLayer(nn.Module):
                  alpha_init: float = 0.3, write: str = "learned", momentum: float = 0.0,
                  conv: int = 4, pi2_init: float = 3.0, a_init: float = 0.0,
                  readout_v: bool = True, orth_v: bool = False, write_at: str = "evidence",
-                 solver: str = "seq", mlp_mult: float = 0.0):
+                 solver: str = "seq", mlp_mult: float = 0.0, epi_window: int = 0):
         super().__init__()
         assert write in ("learned", "frozen", "none")
         self.d, self.emb, self.H, self.dh = d, emb, heads, d_head
@@ -250,6 +281,12 @@ class EnergyLayer(nn.Module):
             self.log_pi2 = nn.Parameter(torch.full((heads * d_head,), _inv_softplus(pi2_init)))
             if write_at == "obs":       # value written = encoding of the observation itself
                 self.We = nn.Linear(d_model, heads * d_head, bias=False)
+        # episodic memory: a Hopfield buffer of the last epi_window (k, v) observations. Its
+        # retrieval joins S q_t as the target of the same memory term ½‖W_v x − r_t‖²_Π2.
+        self.epi_window = epi_window if (write != "none" and write_at == "obs") else 0
+        if self.epi_window:
+            self.log_beta = nn.Parameter(torch.full((heads,), math.log(8.0)))
+            self.epi_gain = nn.Parameter(torch.ones(heads, 1))
         # precisions (active-inference style) and per-dimension step size
         self.log_pi1 = nn.Parameter(torch.full((emb,), _inv_softplus(1.0)))
         self.log_pi3 = nn.Parameter(torch.full((d,), _inv_softplus(0.5)))
@@ -402,11 +439,16 @@ class EnergyLayer(nn.Module):
             return self._readout(h_seq, hn, xs, steps_all, None, x, S, trace)
 
         xs, steps_all, en_all = [], [], []
+        EPI = (self.epi_gain * window_retrieve(Q, Kk, VOBS, self.log_beta.exp(), self.epi_window)
+               if self.epi_window else None)
         for t in range(T):
             mu = A[:, t] * x + BU[:, t]
             R = None
             if S is not None and self.read_memory and K > 0:   # retrieval S q_t (cue clamped)
-                R = torch.einsum("bhvk,bhk->bhv", S, Q[:, t]).reshape(Bsz, -1)
+                Rq = torch.einsum("bhvk,bhk->bhv", S, Q[:, t])
+                if EPI is not None:
+                    Rq = Rq + EPI[:, t]
+                R = Rq.reshape(Bsz, -1)
             x, steps, en = self.think(U[:, t], mu, R, P, K, halt_tol, trace)
             if S is not None:
                 # learn from surprise w.r.t. the evidence (μ_t), not w.r.t. the state the
@@ -454,6 +496,8 @@ class EnergyLayer(nn.Module):
                     Rs.append(torch.einsum("bhvk,bhk->bhv", S, Q[:, t]))
                     S = self._write_obs(S, VOBS[:, t], Kk[:, t], ETA[:, t], KEEP[:, t])
                 Rt = torch.stack(Rs, 1)
+            if self.epi_window:
+                Rt = Rt + self.epi_gain * window_retrieve(Q, Kk, VOBS, self.log_beta.exp(), self.epi_window)
             if self.read_memory and K > 0:
                 R = Rt.reshape(Bsz * T, -1)
 
