@@ -19,29 +19,35 @@ from prism.train_utils import GraphedTrainer
 
 
 class NoisyRecall(torch.utils.data.Dataset):
-    """vocab: keys [0,kv) · values [kv, kv+vv) · SEP · noise [SEP+1, SEP+1+noise)."""
+    """vocab: keys [0,kv) · values [kv, kv+vv) · SEP · noise [SEP+1, SEP+1+noise).
 
-    def __init__(self, n, L, n_pairs, kv, vv, noise, seed):
+    The stream ends with [SEP, q_1 … q_m]: m distinct stored keys are queried (dense
+    supervision, as in MQAR); the label of q_i is read at q_i's own position.
+    """
+
+    def __init__(self, n, L, n_pairs, kv, vv, noise, seed, n_query=1):
         g = torch.Generator().manual_seed(seed)
         sep = kv + vv
         seq = sep + 1 + torch.randint(0, noise, (n, L), generator=g)
         keys = torch.argsort(torch.rand(n, kv, generator=g), 1)[:, :n_pairs]
         vals = torch.randint(0, vv, (n, n_pairs), generator=g)
         # non-overlapping pair slots: pick n_pairs distinct slots of width 2 in [0, L-2)
-        slots = torch.argsort(torch.rand(n, (L - 2) // 2, generator=g), 1)[:, :n_pairs] * 2
+        m = n_query
+        slots = torch.argsort(torch.rand(n, (L - 1 - m) // 2, generator=g), 1)[:, :n_pairs] * 2
         rows = torch.arange(n).unsqueeze(1)
         seq[rows, slots] = keys
         seq[rows, slots + 1] = kv + vals
-        q = torch.randint(0, n_pairs, (n,), generator=g)
-        seq[:, -2] = sep
-        seq[:, -1] = keys[torch.arange(n), q]
-        self.x, self.y = seq, vals[torch.arange(n), q]
+        q = torch.argsort(torch.rand(n, n_pairs, generator=g), 1)[:, :m]
+        seq[:, -1 - m] = sep
+        seq[:, L - m:] = keys.gather(1, q)
+        y = vals.gather(1, q)
+        self.x, self.y = seq, (y[:, 0] if m == 1 else y)
 
     def __len__(self):
         return len(self.x)
 
     def __getitem__(self, i):
-        return self.x[i], int(self.y[i])
+        return self.x[i], self.y[i]
 
     def loader(self, bs, shuffle):
         return torch.utils.data.DataLoader(self, bs, shuffle=shuffle, drop_last=shuffle)
@@ -55,7 +61,8 @@ def step_cost(model, B, L, device, iters=5):
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
     ts = []
-    for i in range(iters + 3):
+    warm = 12   # every K in K_train gets graphed (and compiled) before timing
+    for i in range(iters + warm):
         if device.type == "cuda":
             torch.cuda.synchronize()
         t = time.time()
@@ -63,7 +70,7 @@ def step_cost(model, B, L, device, iters=5):
         opt.zero_grad(set_to_none=False); loss.backward(); opt.step()
         if device.type == "cuda":
             torch.cuda.synchronize()
-        if i >= 3:
+        if i >= warm:
             ts.append(time.time() - t)
     mem = torch.cuda.max_memory_allocated() / 2**20 if device.type == "cuda" else None
     return sum(ts) / len(ts), mem
@@ -75,6 +82,7 @@ def main():
     p.add_argument("--L_eval", default="256,1024,4096")
     p.add_argument("--n_pairs_long", type=int, default=8)
     p.add_argument("--noise", type=int, default=64)
+    p.add_argument("--n_query", type=int, default=0, help="queries per stream (0 = n_pairs_long)")
     p.add_argument("--cost_L", default="512,2048,8192")
     p.add_argument("--cost_tokens", type=int, default=32768, help="B·L per cost step")
     p.add_argument("--skip_cost", action="store_true")
@@ -96,10 +104,11 @@ def main():
             json.dump(results, f, indent=1)
 
     # ---- (1) needle recall in noise, length extrapolation ---- #
+    nq = cfg.n_query or cfg.n_pairs_long
     kw = (cfg.n_pairs_long, cfg.key_vocab, cfg.val_vocab, cfg.noise)
     for seed in range(cfg.seed0, cfg.seed0 + cfg.seeds):
-        tr = NoisyRecall(cfg.n_train, cfg.L_train, *kw, seed=1000 + seed).loader(cfg.batch_size, True)
-        va = NoisyRecall(cfg.n_val, cfg.L_train, *kw, seed=99).loader(cfg.batch_size, False)
+        tr = NoisyRecall(cfg.n_train, cfg.L_train, *kw, seed=1000 + seed, n_query=nq).loader(cfg.batch_size, True)
+        va = NoisyRecall(cfg.n_val, cfg.L_train, *kw, seed=99, n_query=nq).loader(cfg.batch_size, False)
         for m in models:
             torch.manual_seed(seed)
             model = build(m, vocab, cfg)
@@ -108,7 +117,7 @@ def main():
                    "curve": curve, "sec": round(sec, 1), "by_L": {}}
             for L in [int(x) for x in cfg.L_eval.split(",")]:
                 bs = max(1, min(cfg.batch_size, 65536 // L))
-                ev = NoisyRecall(1000, L, *kw, seed=77).loader(bs, False)
+                ev = NoisyRecall(1000, L, *kw, seed=77, n_query=nq).loader(bs, False)
                 try:
                     run["by_L"][L] = round(evaluate(model, m, ev, cfg, device)[0], 4)
                 except torch.OutOfMemoryError:

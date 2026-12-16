@@ -50,6 +50,7 @@ def rms_norm(x: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
 
 
 SCAN_IMPL = "log"        # "log" (parallel, Heinsen) | "loop" (sequential elementwise)
+SCAN_CHUNK = 64  # picard inner solve: two-level scan for T > 2·SCAN_CHUNK (0 = flat)
 MEM_CHUNK = 32   # picard outer clock: chunk size of the parallel delta rule (0 = token loop)
 
 
@@ -106,11 +107,37 @@ def linear_scan(log_a: torch.Tensor, b: torch.Tensor, x0: torch.Tensor) -> torch
     sum is a stable logcumsumexp. log_a: [B,T,d] (≤ 0), b: [B,T,d], x0: [B,d].
     """
     log_a, b, x0 = log_a.float(), b.float(), x0.float()
+    T = log_a.shape[1]
+    if SCAN_CHUNK and T > 2 * SCAN_CHUNK:
+        return _chunked_scan(log_a, b, x0, SCAN_CHUNK)
+    return _log_scan(log_a, b, x0)
+
+
+def _log_scan(log_a, b, x0):
     c = torch.cumsum(log_a, 1)
     tiny = torch.finfo(b.dtype).tiny
     pos = torch.logcumsumexp(torch.log(b.clamp_min(tiny)) - c, 1)
     neg = torch.logcumsumexp(torch.log((-b).clamp_min(tiny)) - c, 1)
     return torch.exp(c) * x0.unsqueeze(1) + torch.exp(c + pos) - torch.exp(c + neg)
+
+
+def _chunked_scan(log_a, b, x0, C):
+    """Two-level scan: log-space scans inside chunks of C (all chunks at once), then one
+    scan over the T/C chunk boundaries. Same result; cumulative log-decays stay bounded
+    by one chunk (fp32-safe at any T) and the GPU sees B·T/C independent short scans."""
+    Bsz, T, d = b.shape
+    pad = (-T) % C
+    if pad:   # a=1, b=0 past the end: state carried unchanged, outputs dropped
+        log_a, b = F.pad(log_a, (0, 0, 0, pad)), F.pad(b, (0, 0, 0, pad))
+    N = (T + pad) // C
+    la, bb = log_a.view(Bsz * N, C, d), b.view(Bsz * N, C, d)
+    local = _log_scan(la, bb, torch.zeros_like(bb[:, 0]))              # from zero state
+    cl = torch.cumsum(la, 1)                                            # in-chunk log decay
+    ends = local[:, -1].view(Bsz, N, d)
+    starts = _log_scan(cl[:, -1].view(Bsz, N, d), ends, x0)             # state after chunk n
+    prev = torch.cat([x0.unsqueeze(1), starts[:, :-1]], 1).reshape(Bsz * N, 1, d)
+    out = local + torch.exp(cl) * prev
+    return out.view(Bsz, N * C, d)[:, :T]
 
 
 def _token_step(x, S, u, bu, a, q, k, eta, keep,

@@ -62,11 +62,14 @@ def recall_logits(model, name, tok, lab, cfg, trainer=None, **kw):
     if name == "legacy":
         return model(tok, lab)["logits"]
     lo = cfg.key_vocab
+    # lab [B] -> one query at the last position; lab [B,m] -> m queries at the last m positions
+    sl = slice(-1, None) if lab.dim() == 1 else slice(-lab.shape[1], None)
     if trainer is not None:
-        return trainer(tok)[:, -1, lo:lo + cfg.val_vocab], {}
+        lg = trainer(tok)[:, sl, lo:lo + cfg.val_vocab]
+        return (lg[:, 0] if lab.dim() == 1 else lg), {}
     out = model(tok, **kw)
-    lo = cfg.key_vocab
-    return out["logits"][:, -1, lo:lo + cfg.val_vocab], out
+    lg = out["logits"][:, sl, lo:lo + cfg.val_vocab]
+    return (lg[:, 0] if lab.dim() == 1 else lg), out
 
 
 def evaluate(model, name, loader, cfg, device, **kw):
@@ -101,7 +104,7 @@ def train(model, name, loader, vloader, cfg, device):
             tok, lab = tok.to(device), lab.to(device)
             r = recall_logits(model, name, tok, lab, cfg, trainer)
             logits = r[0] if isinstance(r, tuple) else r
-            loss = F.cross_entropy(logits, lab)
+            loss = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), lab.reshape(-1))
             opt.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
