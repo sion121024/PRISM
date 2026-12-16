@@ -281,6 +281,18 @@ step당 1.48× 느리지만, 같은 시간(≈679s, step 2100)에서도 1.545로
 **시드 반복 (CPU, 0.85M, block 256 × B16, 1000 step, shift_key + W=64)**: PRISM-U vs Transformer —
 seed 0: 2.012 vs 2.086, seed 1: 2.016 vs 2.086, seed 2: 1.835 vs 1.904. **3/3 승, 평균 −0.071 bpc**.
 K=0은 2.22–2.78 — 모든 시드에서 사고 스텝이 결정적. (CPU step time은 GPU와 비율이 달라 비교에 쓰지 않음.)
+같은 조건 GDN/Mamba (파라미터 매칭 ~0.85M):
+
+| seed | PRISM-U | Transformer | Mamba | GDN |
+|---|---|---|---|---|
+| 0 | **2.012** | 2.086 | 2.068 | 2.297 |
+| 1 | 2.016 | 2.086 | **1.832** | 2.096 |
+| 2 | 1.835 | 1.904 | 1.841 | 2.069 |
+| 평균 | 1.954 | 2.025 | **1.913** | 2.154 |
+
+정직 기록: 이 소규모 short-context char-LM에서는 **Mamba가 평균 0.041 bpc 앞선다**(PRISM 1/3 시드 승).
+PRISM-U는 Transformer·GDN은 3/3 이긴다. (기존 Stage 2/4 관찰과 일관: 짧은 문맥 char-LM은 Mamba 강세,
+PRISM 강점은 긴 문맥 회상·추론 — needle 16384에서 1.000 vs Transformer 0.465.)
 
 ## 4. 정리 문서의 질문에 대한 현재 답
 
