@@ -32,7 +32,9 @@ def build(name, vocab, cfg):
                   dec_hidden=cfg.dec_hidden, conv=cfg.conv, pi2_init=cfg.pi2_init,
                   alpha_init=cfg.alpha_init, a_init=cfg.a_init,
                   orth_v=cfg.orth, solver=cfg.solver,
-                  write_at="obs" if cfg.solver == "picard" else cfg.write_at)
+                  write_at="obs" if cfg.solver == "picard" else cfg.write_at,
+                  epi_window=getattr(cfg, "epi", 0), shift_key=getattr(cfg, "shift_key", False),
+                  mlp_mult=getattr(cfg, "mlp", 0.0))
     if name == "prismu":
         return PRISMU(vocab, dm, L, K=K, K_train=(1, K), write="learned", **common)
     if name == "prismu_k0":
@@ -121,6 +123,9 @@ def make_parser():
     p.add_argument("--models", default="prismu,prismu_k0,prismu_frozen,gdn,mamba,legacy")
     p.add_argument("--pairs", default="8,16,24")
     p.add_argument("--seeds", type=int, default=1)
+    p.add_argument("--epi", type=int, default=0, help="PRISM-U episodic window (0 = none)")
+    p.add_argument("--shift_key", action="store_true", help="memory stores (k_{t-1} -> v_t)")
+    p.add_argument("--mlp", type=float, default=0.0)
     p.add_argument("--seed0", type=int, default=0)
     p.add_argument("--key_vocab", type=int, default=32)
     p.add_argument("--val_vocab", type=int, default=32)
