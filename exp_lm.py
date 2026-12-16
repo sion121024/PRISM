@@ -101,6 +101,7 @@ def main():
     p.add_argument("--direct_read", action="store_true", help="ablation: retrieval straight to readout")
     p.add_argument("--tf_window", type=int, default=128)
     p.add_argument("--shift_key", action="store_true", help="memory stores (k_{t-1} -> v_t)")
+    p.add_argument("--global_layers", default="", help="layers whose episodic memory is global (needs --epi)")
     p.add_argument("--grad_sweeps", type=int, default=0)
     p.add_argument("--amp", action="store_true", help="fp16 autocast + GradScaler (CUDA)")
     p.add_argument("--gdn_d", type=int, default=0)
@@ -143,6 +144,8 @@ def main():
         torch.manual_seed(0)
         gen = torch.Generator().manual_seed(0)
         model = build(name, cfg).to(device)
+        for i in (int(j) for j in cfg.global_layers.split(",") if j != ""):
+            model.layers[i].epi_window = -1      # hybrid: this layer's episodic buffer spans the whole context
         for l in getattr(model, "layers", []):
             if hasattr(l, "grad_sweeps"):
                 l.grad_sweeps = cfg.grad_sweeps

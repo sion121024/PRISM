@@ -115,6 +115,9 @@ def window_retrieve(Q, Kk, V, beta, W: int):
     Computed blockwise (each block of W queries sees its own block and the previous one): O(T·W).
     """
     B, T, H, dh = Q.shape
+    if W <= 0 or W >= T:     # global episodic memory: the buffer holds the whole context
+        q, k, v = ((z * beta.view(1, 1, H, 1) if z is Q else z).transpose(1, 2) for z in (Q, Kk, V))
+        return F.scaled_dot_product_attention(q, k, v, is_causal=True, scale=1.0).transpose(1, 2)
     N = -(-T // W)
     pad = N * W - T
     def blk(z):
