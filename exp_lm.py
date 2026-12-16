@@ -23,7 +23,7 @@ def build(name, cfg):
     common = dict(d=cfg.d, emb=cfg.emb, heads=cfg.heads, d_head=cfg.d_head,
                   dec_hidden=cfg.dec_hidden, solver=cfg.solver,
                   write_at="obs" if cfg.solver == "picard" else cfg.write_at, mlp_mult=cfg.mlp,
-                  epi_window=cfg.epi)
+                  epi_window=cfg.epi, direct_read=cfg.direct_read)
     if name == "prismu_selfwrite":
         return PRISMU(V, cfg.d_model, cfg.layers, K=cfg.K, K_train=(1, cfg.K),
                       **dict(common, write_at="state", solver="seq"))
@@ -96,6 +96,7 @@ def main():
     p.add_argument("--K_lo", type=int, default=1)
     p.add_argument("--mlp", type=float, default=0.0, help="PRISM-U SwiGLU readout MLP width multiple (0 = none)")
     p.add_argument("--epi", type=int, default=0, help="PRISM-U episodic Hopfield window W (0 = none)")
+    p.add_argument("--direct_read", action="store_true", help="ablation: retrieval straight to readout")
     p.add_argument("--grad_sweeps", type=int, default=0)
     p.add_argument("--amp", action="store_true", help="fp16 autocast + GradScaler (CUDA)")
     p.add_argument("--gdn_d", type=int, default=0)

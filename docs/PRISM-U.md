@@ -233,7 +233,13 @@ PRISM-U **1.673** bpc (1421s) vs Transformer **1.482** (1666s, 평가 포함). �
 같은 크기 Transformer(3.41M) **1.421** (2705s). PRISM-U 자체는 −0.095 개선, 격차 0.19→0.157로 축소.
 PRISM-U가 같은 step에서 1.57× 빠르지만, 같은 시간(≈1350s)에서도 Transformer(1.542)가 앞선다.
 이상 징후: PRISM-U는 매번 val > train(1.501→1.578), Transformer는 val < train(1.470→1.421) — 학습/평가
-경로 불일치 의심, diag_trainval.py로 점검 중.
+경로 불일치 의심 → diag_trainval.py로 점검: CUDA graph / compile / eager / eval / bs=1 경로가 소수 4자리까지
+일치(버그 아님). 실제 일반화 차이 — Transformer는 문맥 4096자를 정확히 다시 읽어 val 텍스트에 적응한다.
+
+일화 기억 항(Hopfield 버퍼, `epi_window`): 최근 W개 관측 (k, v)에 대한 현대 Hopfield 에너지의 CCCP 한 스텝
+검색 r_t = Σ softmax(β kᵀq) v 를 S q_t에 더해 같은 기억 항 ½‖W_v x − r_t‖²_Π2의 목표로 쓴다 (상태는 고정 크기
+버퍼, 비용 O(T·W)). 결과: W=128 **1.555** (2055s), W=512 **1.550** (2511s) vs MLP만 1.578, Transformer 1.421.
+−0.023/−0.028에 그침 — 문맥 기억 용량은 남은 격차(~0.13)의 주 원인이 아니다.
 
 ## 4. 정리 문서의 질문에 대한 현재 답
 

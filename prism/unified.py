@@ -238,7 +238,8 @@ class EnergyLayer(nn.Module):
                  alpha_init: float = 0.3, write: str = "learned", momentum: float = 0.0,
                  conv: int = 4, pi2_init: float = 3.0, a_init: float = 0.0,
                  readout_v: bool = True, orth_v: bool = False, write_at: str = "evidence",
-                 solver: str = "seq", mlp_mult: float = 0.0, epi_window: int = 0):
+                 solver: str = "seq", mlp_mult: float = 0.0, epi_window: int = 0,
+                 direct_read: bool = False):
         super().__init__()
         assert write in ("learned", "frozen", "none")
         self.d, self.emb, self.H, self.dh = d, emb, heads, d_head
@@ -284,6 +285,13 @@ class EnergyLayer(nn.Module):
         # episodic memory: a Hopfield buffer of the last epi_window (k, v) observations. Its
         # retrieval joins S q_t as the target of the same memory term ½‖W_v x − r_t‖²_Π2.
         self.epi_window = epi_window if (write != "none" and write_at == "obs") else 0
+        # diagnostic ablation only: also hand the retrieval r_t straight to the readout,
+        # bypassing the descent (measures how much the descent loses in transmission)
+        self.direct_read = direct_read and write != "none"
+        if self.direct_read:
+            self.out_r = nn.Linear(heads * d_head, d_model, bias=False)
+            nn.init.normal_(self.out_r.weight, std=0.02 / math.sqrt(2))
+        self._Rt = None
         if self.epi_window:
             self.log_beta = nn.Parameter(torch.full((heads,), math.log(8.0)))
             self.epi_gain = nn.Parameter(torch.ones(heads, 1))
@@ -500,6 +508,7 @@ class EnergyLayer(nn.Module):
                 Rt = Rt + self.epi_gain * window_retrieve(Q, Kk, VOBS, self.log_beta.exp(), self.epi_window)
             if self.read_memory and K > 0:
                 R = Rt.reshape(Bsz * T, -1)
+            self._Rt = Rt.reshape(Bsz, T, -1) if self.direct_read else None
 
         logA = self._logA
 
@@ -574,6 +583,9 @@ class EnergyLayer(nn.Module):
         if self.readout_v:
             V = self.Wv(X).view(Bsz, T, self.H, self.dh)
             y = y + self.out_v(rms_norm(V).reshape(Bsz, T, -1))
+        if self._Rt is not None:
+            y = y + self.out_r(rms_norm(self._Rt))
+            self._Rt = None
         out = y * F.silu(self.gate_proj(hn))
         if self.mlp is not None:
             h1 = h_seq + out
