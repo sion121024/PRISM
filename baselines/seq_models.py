@@ -118,9 +118,9 @@ def _rope(x, base=10000.0):
 
 
 class TransformerBlock(nn.Module):
-    def __init__(self, d_model, heads, mlp_mult=8 / 3):
+    def __init__(self, d_model, heads, mlp_mult=8 / 3, window: int = 0):
         super().__init__()
-        self.h = heads
+        self.h, self.window = heads, window
         self.n1 = nn.LayerNorm(d_model)
         self.qkv = nn.Linear(d_model, 3 * d_model, bias=False)
         self.o = nn.Linear(d_model, d_model, bias=False)
@@ -135,7 +135,12 @@ class TransformerBlock(nn.Module):
         B, T, D = x.shape
         q, k, v = self.qkv(self.n1(x)).view(B, T, 3, self.h, D // self.h).permute(2, 0, 3, 1, 4)
         q, k = _rope(q), _rope(k)
-        a = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        if self.window:     # sliding-window control: each token sees only the last `window`
+            i = torch.arange(T, device=x.device)
+            m = (i[:, None] >= i[None]) & (i[:, None] - i[None] < self.window)
+            a = F.scaled_dot_product_attention(q, k, v, attn_mask=m)
+        else:
+            a = F.scaled_dot_product_attention(q, k, v, is_causal=True)
         x = x + self.o(a.transpose(1, 2).reshape(B, T, D))
         a, b = self.w12(self.n2(x)).chunk(2, -1)
         return x + self.w3(F.silu(a) * b)
@@ -144,9 +149,10 @@ class TransformerBlock(nn.Module):
 class TransformerLM(_LMBase):
     """KV cache grows with context: state_floats reported per token of context."""
 
-    def __init__(self, vocab_size, d_model=128, n_layers=2, heads=4):
+    def __init__(self, vocab_size, d_model=128, n_layers=2, heads=4, window: int = 0):
         super().__init__(vocab_size, d_model)
-        self.blocks = nn.ModuleList([TransformerBlock(d_model, heads) for _ in range(n_layers)])
+        self.blocks = nn.ModuleList([TransformerBlock(d_model, heads, window=window)
+                                     for _ in range(n_layers)])
         self._state = 2 * n_layers * d_model     # per context token
 
     def forward(self, tokens, **_):

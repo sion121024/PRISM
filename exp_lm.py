@@ -40,6 +40,8 @@ def build(name, cfg):
         return MambaLM(V, cfg.mamba_d, cfg.layers)
     if name == "transformer":
         return TransformerLM(V, cfg.tf_d, cfg.layers, heads=cfg.heads)
+    if name == "transformer_w":     # sliding-window control
+        return TransformerLM(V, cfg.tf_d, cfg.layers, heads=cfg.heads, window=cfg.tf_window)
     raise ValueError(name)
 
 
@@ -97,6 +99,7 @@ def main():
     p.add_argument("--mlp", type=float, default=0.0, help="PRISM-U SwiGLU readout MLP width multiple (0 = none)")
     p.add_argument("--epi", type=int, default=0, help="PRISM-U episodic Hopfield window W (0 = none)")
     p.add_argument("--direct_read", action="store_true", help="ablation: retrieval straight to readout")
+    p.add_argument("--tf_window", type=int, default=128)
     p.add_argument("--grad_sweeps", type=int, default=0)
     p.add_argument("--amp", action="store_true", help="fp16 autocast + GradScaler (CUDA)")
     p.add_argument("--gdn_d", type=int, default=0)
