@@ -439,11 +439,16 @@ class EnergyLayer(nn.Module):
                 X = self._sweep(X, x0, A, BU, Uf, R, P, scan, Bsz, T, g=g, mask=active)
             steps = list(nsteps.unbind(1))
             return self._readout(h_seq, hn, X, steps, None, X[:, -1], S, False)
-        if self.use_compile and SCAN_IMPL == "log" and self.grad_sweeps == 0 and X.is_cuda:
-            # fuse all K sweeps (grad_E + scan) into a few kernels
-            X = _compiled_sweeps()(self, X, x0, A, logA, BU, Uf, R, P, K, Bsz, T)
-            steps = [torch.full((Bsz,), float(K), device=h_seq.device)] * T
-            return self._readout(h_seq, hn, X, steps, None, X[:, -1], S, False)
+        if (self.use_compile and self.training and SCAN_IMPL == "log" and self.grad_sweeps == 0
+                and X.is_cuda and not _COMPILE_BROKEN):
+            # fuse all K sweeps (grad_E + scan) into a few kernels (training shapes only)
+            try:
+                Xc = _compiled_sweeps()(self, X, x0, A, logA, BU, Uf, R, P, K, Bsz, T)
+            except Exception as e:   # inductor failure: fall back to eager, once and for all
+                _mark_compile_broken(e)
+            else:
+                steps = [torch.full((Bsz,), float(K), device=h_seq.device)] * T
+                return self._readout(h_seq, hn, Xc, steps, None, Xc[:, -1], S, False)
         nograd = K - self.grad_sweeps if (self.grad_sweeps > 0 and self.training) else 0
         for i in range(K):
             if i == nograd and nograd > 0:
@@ -493,6 +498,13 @@ def _picard_sweeps(layer, X, x0, A, logA, BU, Uf, R, P, K: int, Bsz: int, T: int
 
 
 _COMPILED_SWEEPS = None
+_COMPILE_BROKEN = False
+
+
+def _mark_compile_broken(e):
+    global _COMPILE_BROKEN
+    _COMPILE_BROKEN = True
+    print(f"[prism] torch.compile of picard sweeps failed, using eager: {type(e).__name__}", flush=True)
 
 
 def _compiled_sweeps():
