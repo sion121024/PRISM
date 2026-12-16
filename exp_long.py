@@ -16,6 +16,7 @@ import torch.nn.functional as F
 
 from exp_recall import make_parser, match_dims, build, evaluate, train
 from prism.train_utils import GraphedTrainer
+import prism.unified as U
 
 
 class NoisyRecall(torch.utils.data.Dataset):
@@ -86,6 +87,7 @@ def main():
     p.add_argument("--cost_L", default="512,2048,8192")
     p.add_argument("--cost_tokens", type=int, default=32768, help="B·L per cost step")
     p.add_argument("--skip_cost", action="store_true")
+    p.add_argument("--mem_chunks", default="32", help="PRISM-U delta-rule chunk sizes to cost (comma list)")
     cfg = p.parse_args()
     if cfg.smoke:
         cfg.n_train, cfg.n_val, cfg.epochs, cfg.batch_size = 256, 64, 1, 32
@@ -134,12 +136,16 @@ def main():
     if not cfg.skip_cost:
         for L in [int(x) for x in cfg.cost_L.split(",")]:
             B = max(1, cfg.cost_tokens // L)
-            for m in models:
+            runs = [(m, c) for m in models
+                    for c in ([int(x) for x in cfg.mem_chunks.split(",")] if m.startswith("prismu") else [None])]
+            for m, c in runs:
                 torch.manual_seed(0)
                 model = build(m, vocab, cfg)
+                if c is not None:
+                    U.MEM_CHUNK = c
                 try:
                     sec, mem = step_cost(model, B, L, device)
-                    row = {"model": m, "L": L, "B": B, "ms_step": round(sec * 1000, 1),
+                    row = {"model": m if c is None else f"{m}-C{c}", "L": L, "B": B, "ms_step": round(sec * 1000, 1),
                            "tok_s": round(B * L / sec), "peak_MiB": mem and round(mem)}
                 except torch.OutOfMemoryError:
                     row = {"model": m, "L": L, "B": B, "ms_step": "OOM"}
