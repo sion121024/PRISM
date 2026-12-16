@@ -36,7 +36,10 @@ def build(name, vocab, cfg):
                   epi_window=getattr(cfg, "epi", 0), shift_key=getattr(cfg, "shift_key", False),
                   mlp_mult=getattr(cfg, "mlp", 0.0))
     if name == "prismu":
-        return PRISMU(vocab, dm, L, K=K, K_train=(1, K), write="learned", **common)
+        m = PRISMU(vocab, dm, L, K=K, K_train=(1, K), write="learned", **common)
+        for i in (int(j) for j in getattr(cfg, "global_layers", "").split(",") if j != ""):
+            m.layers[i].epi_window = -1     # hybrid: global episodic (Hopfield) layer
+        return m
     if name == "prismu_k0":
         return PRISMU(vocab, dm, L, K=0, K_train=(0, 0), write="learned", **common)
     if name == "prismu_frozen":
@@ -126,6 +129,7 @@ def make_parser():
     p.add_argument("--epi", type=int, default=0, help="PRISM-U episodic window (0 = none)")
     p.add_argument("--shift_key", action="store_true", help="memory stores (k_{t-1} -> v_t)")
     p.add_argument("--mlp", type=float, default=0.0)
+    p.add_argument("--global_layers", default="")
     p.add_argument("--seed0", type=int, default=0)
     p.add_argument("--key_vocab", type=int, default=32)
     p.add_argument("--val_vocab", type=int, default=32)
