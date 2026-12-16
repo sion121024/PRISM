@@ -239,7 +239,7 @@ class EnergyLayer(nn.Module):
                  conv: int = 4, pi2_init: float = 3.0, a_init: float = 0.0,
                  readout_v: bool = True, orth_v: bool = False, write_at: str = "evidence",
                  solver: str = "seq", mlp_mult: float = 0.0, epi_window: int = 0,
-                 direct_read: bool = False):
+                 direct_read: bool = False, shift_key: bool = False):
         super().__init__()
         assert write in ("learned", "frozen", "none")
         self.d, self.emb, self.H, self.dh = d, emb, heads, d_head
@@ -287,6 +287,9 @@ class EnergyLayer(nn.Module):
         self.epi_window = epi_window if (write != "none" and write_at == "obs") else 0
         # diagnostic ablation only: also hand the retrieval r_t straight to the readout,
         # bypassing the descent (measures how much the descent loses in transmission)
+        # predictive association: store (cue of the previous moment → what was observed next),
+        # k'_t = k_{t−1}, so a cue that matches the present retrieves what followed it before
+        self.shift_key = shift_key
         self.direct_read = direct_read and write != "none"
         if self.direct_read:
             self.out_r = nn.Linear(heads * d_head, d_model, bias=False)
@@ -420,6 +423,8 @@ class EnergyLayer(nn.Module):
             Q, Kk = F.normalize(q, dim=-1), F.normalize(k, dim=-1)
             if self.write == "frozen":
                 Kk = Kk.detach()
+            if self.shift_key:
+                Kk = F.pad(Kk, (0, 0, 0, 0, 1, 0))[:, :T]
         x, S = state if state is not None else self.init_state(Bsz, h_seq.device, h_seq.dtype)
         P = self._params()
 
