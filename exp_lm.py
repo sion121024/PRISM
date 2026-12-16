@@ -103,6 +103,7 @@ def main():
     p.add_argument("--shift_key", action="store_true", help="memory stores (k_{t-1} -> v_t)")
     p.add_argument("--global_layers", default="", help="layers whose episodic memory is global (needs --epi)")
     p.add_argument("--ckpt", action="store_true", help="PRISM-U: recompute descent sweeps in backward (less memory)")
+    p.add_argument("--seed", type=int, default=0)
     p.add_argument("--grad_sweeps", type=int, default=0)
     p.add_argument("--amp", action="store_true", help="fp16 autocast + GradScaler (CUDA)")
     p.add_argument("--gdn_d", type=int, default=0)
@@ -142,8 +143,8 @@ def main():
 
     results = {"config": vars(cfg), "runs": []}
     for name in cfg.models.split(","):
-        torch.manual_seed(0)
-        gen = torch.Generator().manual_seed(0)
+        torch.manual_seed(cfg.seed)
+        gen = torch.Generator().manual_seed(cfg.seed)
         model = build(name, cfg).to(device)
         for i in (int(j) for j in cfg.global_layers.split(",") if j != ""):
             model.layers[i].epi_window = -1      # hybrid: this layer's episodic buffer spans the whole context
