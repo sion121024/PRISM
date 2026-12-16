@@ -207,7 +207,7 @@ class EnergyLayer(nn.Module):
                  alpha_init: float = 0.3, write: str = "learned", momentum: float = 0.0,
                  conv: int = 4, pi2_init: float = 3.0, a_init: float = 0.0,
                  readout_v: bool = True, orth_v: bool = False, write_at: str = "evidence",
-                 solver: str = "seq"):
+                 solver: str = "seq", mlp_mult: float = 0.0):
         super().__init__()
         assert write in ("learned", "frozen", "none")
         self.d, self.emb, self.H, self.dh = d, emb, heads, d_head
@@ -265,6 +265,15 @@ class EnergyLayer(nn.Module):
         if self.readout_v:
             self.out_v = nn.Linear(heads * d_head, d_model, bias=False)
             nn.init.normal_(self.out_v.weight, std=0.02 / math.sqrt(2))
+        # optional position-wise SwiGLU after the readout: it acts only on what the descent
+        # settled on (the residual stream), never inside E — the energy core is unchanged
+        self.mlp = None
+        if mlp_mult > 0:
+            hid = int(mlp_mult * d_model)
+            self.mlp = nn.ModuleDict(dict(norm=nn.LayerNorm(d_model),
+                                          w12=nn.Linear(d_model, 2 * hid, bias=False),
+                                          w3=nn.Linear(hid, d_model, bias=False)))
+            nn.init.normal_(self.mlp.w3.weight, std=0.02 / math.sqrt(2))
 
     # ---------------------------------------------------------------- #
     def init_state(self, B: int, device, dtype=torch.float32) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
@@ -522,6 +531,10 @@ class EnergyLayer(nn.Module):
             V = self.Wv(X).view(Bsz, T, self.H, self.dh)
             y = y + self.out_v(rms_norm(V).reshape(Bsz, T, -1))
         out = y * F.silu(self.gate_proj(hn))
+        if self.mlp is not None:
+            h1 = h_seq + out
+            a, b = self.mlp.w12(self.mlp.norm(h1)).chunk(2, -1)
+            out = out + self.mlp.w3(F.silu(a) * b)
         info = {"steps": torch.stack(steps_all, 1)}
         if trace:
             info["energy"] = torch.stack(en_all, 1)     # [B, T, K+1]
