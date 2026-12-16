@@ -42,6 +42,7 @@ def main():
     p.add_argument("--iters", type=int, default=10)
     p.add_argument("--profile", action="store_true")
     p.add_argument("--amp", action="store_true")
+    p.add_argument("--rows", default="", help="comma substrings: only run matching rows")
     a = p.parse_args()
     dev = torch.device(a.device if (a.device != "cuda" or torch.cuda.is_available()) else "cpu")
     kw = dict(d=256, emb=128, heads=4, d_head=32, dec_hidden=256)
@@ -57,6 +58,7 @@ def main():
         ("prismu picard K=4 c32 nocompile", "log", -32, lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic)),
         ("prismu picard K=4 memloop", "log", 0, lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic)),
         ("prismu picard K=4 chunk32", "log", 32, lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic)),
+        ("prismu picard K=4 auto", "log", -1, lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic)),
         ("prismu picard K=4 chunk64", "log", 64, lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic)),
         ("prismu picard K=4 c32 loopscan", "loop", 32, lambda: PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic)),
         ("prismu picard K=2 chunk32", "log", 32, lambda: PRISMU(256, 256, 3, K=2, K_train=(2, 2), **pic)),
@@ -65,13 +67,15 @@ def main():
         (f"gdn d={gdn_d}", "log", 32, lambda: GatedDeltaLM(256, gdn_d, 3, 4, 32)),
         (f"mamba d={mb_d}", "log", 32, lambda: MambaLM(256, mb_d, 3)),
     ]
+    if a.rows:
+        rows = [r for r in rows if any(k in r[0] for k in a.rows.split(","))]
     for name, scan, chunk, mk in rows:
-        U.SCAN_IMPL, U.MEM_CHUNK = scan, abs(chunk)
+        U.SCAN_IMPL, U.MEM_CHUNK = scan, (chunk if chunk == -1 else abs(chunk))
         torch.manual_seed(0)
         m = mk()
         t0 = time.time()
         try:
-            s = bench(m, a.B, a.T, dev, a.iters, compile=chunk >= 0, amp=a.amp)
+            s = bench(m, a.B, a.T, dev, a.iters, compile=chunk >= 0 or chunk == -1, amp=a.amp)
             print(f"{name:32s} params={m.num_params():>9,}  {s*1000:8.1f} ms/step  "
                   f"{a.B*a.T/s:9.0f} tok/s  (setup {time.time()-t0:.0f}s)", flush=True)
         except Exception as e:
