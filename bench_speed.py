@@ -82,7 +82,7 @@ def main():
 
     if a.profile and dev.type == "cuda":
         # where does a picard training step spend its GPU time? (eager, no graph)
-        U.SCAN_IMPL, U.MEM_CHUNK = "log", 32
+        U.SCAN_IMPL, U.MEM_CHUNK = "log", -1
         m = PRISMU(256, 256, 3, K=4, K_train=(4, 4), **pic).to(dev).train()
         x = torch.randint(0, 256, (a.B, a.T + 1), device=dev)
         for _ in range(2):

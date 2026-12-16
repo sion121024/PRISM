@@ -51,7 +51,7 @@ def rms_norm(x: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
 
 SCAN_IMPL = "log"        # "log" (parallel, Heinsen) | "loop" (sequential elementwise)
 SCAN_CHUNK = 64  # picard inner solve: two-level scan for T > 2·SCAN_CHUNK (0 = flat)
-MEM_CHUNK = 32   # picard outer clock: chunk size of the parallel delta rule (0 = token loop)
+MEM_CHUNK = -1   # -1 = auto (64 up to T=4096, else 128; T4-measured) · picard outer clock: chunk size of the parallel delta rule (0 = token loop)
 
 
 @torch.autocast("cuda", enabled=False)
@@ -427,8 +427,9 @@ class EnergyLayer(nn.Module):
         Bsz, T, _ = h_seq.shape
         R = None
         if S is not None:
-            if MEM_CHUNK > 0:   # chunkwise-parallel outer clock (exact)
-                Rt, S = chunk_delta_rule(S, Q, Kk, VOBS, ETA, KEEP, MEM_CHUNK)
+            if MEM_CHUNK != 0:   # chunkwise-parallel outer clock (exact)
+                C = MEM_CHUNK if MEM_CHUNK > 0 else (64 if T <= 4096 else 128)
+                Rt, S = chunk_delta_rule(S, Q, Kk, VOBS, ETA, KEEP, C)
             else:
                 Rs = []
                 for t in range(T):
