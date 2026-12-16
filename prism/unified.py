@@ -37,6 +37,7 @@ import math
 from typing import Optional, List, Dict, Any, Tuple
 
 import torch
+import torch.utils.checkpoint
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -257,6 +258,9 @@ class EnergyLayer(nn.Module):
         # picard: backprop only through the last `grad_sweeps` descent sweeps (0 = all).
         # Earlier sweeps only move the state toward the minimum of E (Jacobian-free backprop).
         self.grad_sweeps = 0
+        # recompute each descent sweep in backward instead of storing its activations
+        # (memory ∝ K·T·d instead of K·T·(d + dec_hidden + …)); same gradients
+        self.ckpt_sweeps = False
         # sensory buffer: short causal depthwise conv over the observation stream
         self.conv = (nn.Conv1d(d_model, d_model, conv, padding=conv - 1, groups=d_model)
                      if conv > 1 else None)
@@ -547,6 +551,7 @@ class EnergyLayer(nn.Module):
             steps = list(nsteps.unbind(1))
             return self._readout(h_seq, hn, X, steps, None, X[:, -1], S, False)
         if (self.use_compile and self.training and SCAN_IMPL != "loop" and self.grad_sweeps == 0
+                and not self.ckpt_sweeps
                 and X.is_cuda and not _COMPILE_BROKEN):
             # fuse all K sweeps (grad_E + scan) into a few kernels (training shapes only)
             try:
@@ -562,7 +567,11 @@ class EnergyLayer(nn.Module):
                 # straight-through to the amortized guess, so it still learns to land near x*
                 X = X.detach() + (X0 - X0.detach())
             with torch.set_grad_enabled(torch.is_grad_enabled() and i >= nograd):
-                X = self._sweep(X, x0, A, BU, Uf, R, P, scan, Bsz, T)
+                if self.ckpt_sweeps and torch.is_grad_enabled():
+                    X = torch.utils.checkpoint.checkpoint(
+                        self._sweep, X, x0, A, BU, Uf, R, P, scan, Bsz, T, use_reentrant=False)
+                else:
+                    X = self._sweep(X, x0, A, BU, Uf, R, P, scan, Bsz, T)
         steps = [torch.full((Bsz,), float(K), device=h_seq.device)] * T
         return self._readout(h_seq, hn, X, steps, None, X[:, -1], S, False)
 

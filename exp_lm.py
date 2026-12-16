@@ -102,6 +102,7 @@ def main():
     p.add_argument("--tf_window", type=int, default=128)
     p.add_argument("--shift_key", action="store_true", help="memory stores (k_{t-1} -> v_t)")
     p.add_argument("--global_layers", default="", help="layers whose episodic memory is global (needs --epi)")
+    p.add_argument("--ckpt", action="store_true", help="PRISM-U: recompute descent sweeps in backward (less memory)")
     p.add_argument("--grad_sweeps", type=int, default=0)
     p.add_argument("--amp", action="store_true", help="fp16 autocast + GradScaler (CUDA)")
     p.add_argument("--gdn_d", type=int, default=0)
@@ -149,6 +150,8 @@ def main():
         for l in getattr(model, "layers", []):
             if hasattr(l, "grad_sweeps"):
                 l.grad_sweeps = cfg.grad_sweeps
+            if hasattr(l, "ckpt_sweeps"):
+                l.ckpt_sweeps = cfg.ckpt
         model.train()
         trainer = (GraphedTrainer(model, (cfg.batch_size, cfg.block), device, amp=cfg.amp)
                    if device.type == "cuda" and not cfg.no_graph else None)

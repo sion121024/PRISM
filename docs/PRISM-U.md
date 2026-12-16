@@ -273,6 +273,11 @@ W=512(1.365, 이미 Transformer 우위), 하이브리드는 최고 정확도 옵
 **짧은 문맥 (block 512 × B32, 3000 step)**: PRISM-U(shift_key, W=128) **1.513** (964s) vs Transformer 1.556 (649s).
 step당 1.48× 느리지만, 같은 시간(≈679s, step 2100)에서도 1.545로 완주한 Transformer(1.556)보다 낮다.
 
+**학습 메모리 (저장 활성값, 장치 무관 측정, B4 T512, 3.3M)**: Transformer 161MB vs PRISM-U(K=2) 655MB
+(CPU 로그 스캔 포함; GPU Triton 스캔은 a·출력만 저장 → 추정 ~2.9×). 대부분이 K개 sweep의 grad_E 활성값.
+`ckpt_sweeps`(sweep을 역전파 때 재계산, 그래디언트 동일 — 차이 0): 655 → **406MB** (−38%, GPU 추정 ~2.2×).
+속도 비용은 GPU 쿼터 복구 후 측정 (prof_short.py).
+
 ## 4. 정리 문서의 질문에 대한 현재 답
 
 | # | 질문 | 현재 답 |
