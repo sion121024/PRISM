@@ -112,7 +112,7 @@ def train(model, name, loader, vloader, cfg, device):
     return best, curve, time.time() - t0, model
 
 
-def main():
+def make_parser():
     p = argparse.ArgumentParser()
     p.add_argument("--device", default="cpu")
     p.add_argument("--models", default="prismu,prismu_k0,prismu_frozen,gdn,mamba,legacy")
@@ -150,7 +150,21 @@ def main():
     p.add_argument("--k_sweep", default="0,1,2,4,8,16")
     p.add_argument("--out", default="results_recall.json")
     p.add_argument("--smoke", action="store_true")
-    cfg = p.parse_args()
+    return p
+
+
+def match_dims(cfg, vocab):
+    """Width of each baseline so its parameter count matches PRISM-U."""
+    target = build("prismu", vocab, cfg).num_params()
+    for key, cls in (("gdn_d", lambda d: GatedDeltaLM(vocab, d, cfg.layers, cfg.heads, cfg.d_head)),
+                     ("mamba_d", lambda d: MambaLM(vocab, d, cfg.layers)),
+                     ("tf_d", lambda d: TransformerLM(vocab, d, cfg.layers, heads=cfg.heads))):
+        if getattr(cfg, key) == 0:
+            setattr(cfg, key, min(range(32, 513, 8), key=lambda d: abs(cls(d).num_params() - target)))
+
+
+def main():
+    cfg = make_parser().parse_args()
     if cfg.smoke:
         cfg.pairs, cfg.n_train, cfg.n_val, cfg.epochs = "4", 512, 128, 1
         cfg.batch_size, cfg.key_vocab, cfg.val_vocab = 64, 8, 8
@@ -160,13 +174,7 @@ def main():
     vocab = cfg.key_vocab + cfg.val_vocab + 1
     models = cfg.models.split(",")
 
-    # ---- parameter matching ---- #
-    target = build("prismu", vocab, cfg).num_params()
-    for key, cls in (("gdn_d", lambda d: GatedDeltaLM(vocab, d, cfg.layers, cfg.heads, cfg.d_head)),
-                     ("mamba_d", lambda d: MambaLM(vocab, d, cfg.layers)),
-                     ("tf_d", lambda d: TransformerLM(vocab, d, cfg.layers, heads=cfg.heads))):
-        if getattr(cfg, key) == 0:
-            setattr(cfg, key, min(range(32, 513, 8), key=lambda d: abs(cls(d).num_params() - target)))
+    match_dims(cfg, vocab)
     info = {}
     for m in models:
         mm = build(m, vocab, cfg)
