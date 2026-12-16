@@ -32,6 +32,9 @@ class GraphedTrainer:
         self.example = torch.zeros(self.shape, dtype=torch.long, device=device)
         self.is_prism = isinstance(model, PRISMU)
         self.amp = amp and self.on
+        # one memory pool for all K graphs: they replay strictly one after another, so the
+        # pool is reused instead of holding K_max private copies of the activations
+        self.pool = torch.cuda.graph_pool_handle() if self.on else None
         if self.is_prism and self.on and compile:
             for l in model.layers:
                 l.use_compile = True
@@ -41,6 +44,10 @@ class GraphedTrainer:
         if not self.on or tuple(tokens.shape) != self.shape:
             return _Logits(self.model, K, self.amp)(tokens)
         if K not in self.graphs:
-            self.graphs[K] = torch.cuda.make_graphed_callables(
-                _Logits(self.model, K, self.amp), (self.example,), num_warmup_iters=3)
+            fn = _Logits(self.model, K, self.amp)
+            try:
+                self.graphs[K] = torch.cuda.make_graphed_callables(
+                    fn, (self.example,), num_warmup_iters=3, pool=self.pool)
+            except TypeError:   # older torch: no shared pool
+                self.graphs[K] = torch.cuda.make_graphed_callables(fn, (self.example,), num_warmup_iters=3)
         return self.graphs[K](tokens.contiguous())
