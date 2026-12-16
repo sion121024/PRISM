@@ -312,6 +312,9 @@ d_head 32(state 12.7K) 1.987, d_head 40(19.6K) 2.039, 8×24(14.2K) 2.030 — 개
 Mamba는 3000 step에서 train 1.72–1.77 / val 1.87–1.88로 정체(1000 step보다 나쁨)하지만
 PRISM-U는 train 1.46–1.54 / val 1.55–1.56까지 계속 내려간다 — 각자 최고 기준 **−0.27~−0.33 bpc**.
 벽시계도 비슷(PRISM 4530–4685 s vs Mamba 4660–4920 s, CPU 2 threads).
+같은 조건(seed 1, 3000 step, lr 3e-3) 전체: **PRISM-U 1.559** / Transformer 1.866 / Mamba 1.856 / GDN 2.137.
+단, CPU 벽시계는 Transformer 585 s vs PRISM 4530 s(~8×; CPU 로그 스캔·반복 탓, GPU 비율은 ~1.5×) —
+step 동일 비교에서의 승리이며, 벽시계 동일 비교는 별도 기록.
 
 ## 4. 정리 문서의 질문에 대한 현재 답
 
