@@ -23,7 +23,8 @@ def build(name, cfg):
     common = dict(d=cfg.d, emb=cfg.emb, heads=cfg.heads, d_head=cfg.d_head,
                   dec_hidden=cfg.dec_hidden, solver=cfg.solver,
                   write_at="obs" if cfg.solver == "picard" else cfg.write_at, mlp_mult=cfg.mlp,
-                  epi_window=cfg.epi, direct_read=cfg.direct_read, shift_key=cfg.shift_key)
+                  epi_window=cfg.epi, direct_read=cfg.direct_read, shift_key=cfg.shift_key,
+                  a_init=cfg.a_init, conv=cfg.conv)
     if name == "prismu_selfwrite":
         return PRISMU(V, cfg.d_model, cfg.layers, K=cfg.K, K_train=(1, cfg.K),
                       **dict(common, write_at="state", solver="seq"))
@@ -104,6 +105,8 @@ def main():
     p.add_argument("--global_layers", default="", help="layers whose episodic memory is global (needs --epi)")
     p.add_argument("--ckpt", action="store_true", help="PRISM-U: recompute descent sweeps in backward (less memory)")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--a_init", type=float, default=0.0, help="PRISM-U prior decay bias (sigmoid)")
+    p.add_argument("--conv", type=int, default=4, help="PRISM-U sensory conv width")
     p.add_argument("--grad_sweeps", type=int, default=0)
     p.add_argument("--amp", action="store_true", help="fp16 autocast + GradScaler (CUDA)")
     p.add_argument("--gdn_d", type=int, default=0)
