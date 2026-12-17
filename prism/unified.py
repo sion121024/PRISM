@@ -509,7 +509,13 @@ class EnergyLayer(nn.Module):
         if S is not None:
             if MEM_CHUNK != 0:   # chunkwise-parallel outer clock (exact)
                 C = MEM_CHUNK if MEM_CHUNK > 0 else (64 if T <= 4096 else 128)
-                Rt, S = chunk_delta_rule(S, Q, Kk, VOBS, ETA, KEEP, C)
+                if self.ckpt_sweeps and torch.is_grad_enabled():
+                    # outer clock runs once per forward: recomputing it in backward is cheap
+                    # and drops its O(T·C) chunk intermediates from the saved activations
+                    Rt, S = torch.utils.checkpoint.checkpoint(
+                        chunk_delta_rule, S, Q, Kk, VOBS, ETA, KEEP, C, use_reentrant=False)
+                else:
+                    Rt, S = chunk_delta_rule(S, Q, Kk, VOBS, ETA, KEEP, C)
             else:
                 Rs = []
                 for t in range(T):
@@ -517,7 +523,13 @@ class EnergyLayer(nn.Module):
                     S = self._write_obs(S, VOBS[:, t], Kk[:, t], ETA[:, t], KEEP[:, t])
                 Rt = torch.stack(Rs, 1)
             if self.epi_window:
-                Rt = Rt + self.epi_gain * window_retrieve(Q, Kk, VOBS, self.log_beta.exp(), self.epi_window)
+                if self.ckpt_sweeps and torch.is_grad_enabled():
+                    epi = torch.utils.checkpoint.checkpoint(
+                        window_retrieve, Q, Kk, VOBS, self.log_beta.exp(), self.epi_window,
+                        use_reentrant=False)
+                else:
+                    epi = window_retrieve(Q, Kk, VOBS, self.log_beta.exp(), self.epi_window)
+                Rt = Rt + self.epi_gain * epi
             if self.read_memory and K > 0:
                 R = Rt.reshape(Bsz * T, -1)
             self._Rt = Rt.reshape(Bsz, T, -1) if self.direct_read else None

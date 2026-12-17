@@ -276,6 +276,9 @@ step당 1.48× 느리지만, 같은 시간(≈679s, step 2100)에서도 1.545로
 **학습 메모리 (저장 활성값, 장치 무관 측정, B4 T512, 3.3M)**: Transformer 161MB vs PRISM-U(K=2) 655MB
 (CPU 로그 스캔 포함; GPU Triton 스캔은 a·출력만 저장 → 추정 ~2.9×). 대부분이 K개 sweep의 grad_E 활성값.
 `ckpt_sweeps`(sweep을 역전파 때 재계산, 그래디언트 동일 — 차이 0): 655 → **406MB** (−38%, GPU 추정 ~2.2×).
+외부시계(chunk delta rule)·에피소드 검색도 `ckpt_sweeps` 시 재계산(순전파당 1회라 비용 작음, 그래디언트 차이 0.0):
+현재 설정(0.85M, B4 T512, K=2, mlp+epi64) saved activations **303 → 195 MB** (원래 450 MB, −57%).
+파라미터 매칭 Transformer(d152) 77 MB → 2.5× (CPU 전용 log-scan 33 MB 제외 시 ~2.1×). CPU step 비용 +3~19%.
 속도 비용은 GPU 쿼터 복구 후 측정 (prof_short.py).
 
 **시드 반복 (CPU, 0.85M, block 256 × B16, 1000 step, shift_key + W=64)**: PRISM-U vs Transformer —
