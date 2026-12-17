@@ -320,6 +320,12 @@ K=0은 2.22–2.78 — 사고 스텝이 결정적.
 **Transformer가 ~0.07 앞선다**. CPU에서 PRISM은 로그 스캔·K 반복 때문에 Transformer의 ~13× 느리며,
 GPU 비율(~1.5×)에서의 동일 벽시계 비교는 Kaggle 쿼터 복구 후 측정 예정.
 
+**CPU 속도 개선 (ratio scan)**: 프로파일 결과 CPU step의 ~50%가 log-space scan(logcumsumexp·exp)이었다.
+청크 내부 cumsum 형태 x_t = e^{c_t}·Σ_{s≤t} e^{−c_s} b_s (c = 청크 내 누적 log 감쇠, 언더플로 시 청크 반감)로
+교체 → 학습 step 3.21 s → 1.01 s (B16 T257, **3.2×**), 참조 루프 대비 오차 5.7e-6(기존 log scan 3.6e-5보다 정확).
+enwik8 학습 곡선 동일(300 step val 2.449 vs 2.445), 300 step 벽시계 779 s → 310 s.
+CPU에서 PRISM/Transformer step 시간 비율 ~7.5× → ~2.4×. GPU는 Triton scan 그대로.
+
 ## 4. 정리 문서의 질문에 대한 현재 답
 
 | # | 질문 | 현재 답 |
