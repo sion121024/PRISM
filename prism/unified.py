@@ -54,7 +54,7 @@ SCAN_IMPL = "auto"       # "auto" (triton on CUDA, else ratio) | "triton" | "rat
 SCAN_CHUNK = 64  # picard inner solve: two-level scan for T > 2·SCAN_CHUNK (0 = flat)
 from .scan_triton import HAVE_TRITON, triton_scan
 
-MEM_CHUNK = -1   # -1 = auto (64 up to T=4096, else 128; T4-measured) · picard outer clock: chunk size of the parallel delta rule (0 = token loop)
+MEM_CHUNK = -1   # -1 = auto (CUDA: 64 up to T=4096, else 128, T4-measured; CPU: 16) · picard outer clock: chunk size of the parallel delta rule (0 = token loop)
 
 
 @torch.autocast("cuda", enabled=False)
@@ -119,6 +119,8 @@ def window_retrieve(Q, Kk, V, beta, W: int):
     if W <= 0 or W >= T:     # global episodic memory: the buffer holds the whole context
         q, k, v = ((z * beta.view(1, 1, H, 1) if z is Q else z).transpose(1, 2) for z in (Q, Kk, V))
         return F.scaled_dot_product_attention(q, k, v, is_causal=True, scale=1.0).transpose(1, 2)
+    if not Q.is_cuda:
+        return _window_retrieve_cpu(Q, Kk, V, beta, W)
     N = -(-T // W)
     pad = N * W - T
     def blk(z):
@@ -139,6 +141,51 @@ def window_retrieve(Q, Kk, V, beta, W: int):
         attn_mask=m.repeat(H, 1, 1), scale=1.0)
     out = out.view(B, H, N, W, dh).permute(0, 2, 3, 1, 4).reshape(B, N * W, H, dh)
     return out[:, :T]
+
+
+_BAND_MASKS: Dict[Any, torch.Tensor] = {}
+
+
+def _band_mask(key, build):
+    m = _BAND_MASKS.get(key)
+    if m is None:
+        m = _BAND_MASKS[key] = build()
+    return m
+
+
+def _window_retrieve_cpu(Q, Kk, V, beta, W: int):
+    """Same retrieval as window_retrieve, with additive float masks cached per shape
+    (CPU SDPA with a boolean mask runs its slow masked path; measured 1.8x faster)."""
+    B, T, H, dh = Q.shape
+    if T <= 4 * W:       # short context: one banded T x T attention
+        def build():
+            i = torch.arange(T, device=Q.device).view(T, 1)
+            j = torch.arange(T, device=Q.device).view(1, T)
+            band = (j <= i) & (j > i - W)
+            return torch.zeros(T, T, device=Q.device, dtype=Q.dtype).masked_fill(~band, float("-inf"))
+        mask = _band_mask(("full", T, W, Q.device, Q.dtype), build)
+        q = (Q * beta.view(1, 1, H, 1)).transpose(1, 2)
+        out = F.scaled_dot_product_attention(q, Kk.transpose(1, 2), V.transpose(1, 2),
+                                             attn_mask=mask, scale=1.0)
+        return out.transpose(1, 2)
+    N = -(-T // W)
+    pad = N * W - T
+    def blk(z):
+        return F.pad(z, (0, 0, 0, 0, 0, pad)).view(B, N, W, H, dh).permute(0, 3, 1, 2, 4)
+    q = blk(Q * beta.view(1, 1, H, 1))
+    k, v = blk(Kk), blk(V)
+    zero = torch.zeros_like(k[:, :, :1])
+    k2 = torch.cat([torch.cat([zero, k[:, :, :-1]], 2), k], 3)      # [B, H, N, 2W, dh]
+    v2 = torch.cat([torch.cat([zero, v[:, :, :-1]], 2), v], 3)
+    def build():
+        i = torch.arange(W, device=Q.device).view(W, 1)
+        j = torch.arange(2 * W, device=Q.device).view(1, 2 * W)
+        m = ((j > i) & (j <= i + W)).view(1, W, 2 * W).repeat(N, 1, 1)
+        m[0, :, :W] = False
+        return torch.zeros(N, W, 2 * W, device=Q.device, dtype=Q.dtype).masked_fill(~m, float("-inf"))
+    mask = _band_mask(("blk", N, W, Q.device, Q.dtype), build)
+    out = torch.softmax(q @ k2.transpose(-1, -2) + mask, -1) @ v2
+    return out.permute(0, 2, 3, 1, 4).reshape(B, N * W, H, dh)[:, :T]
 
 
 def linear_scan(log_a: torch.Tensor, b: torch.Tensor, x0: torch.Tensor) -> torch.Tensor:
@@ -335,6 +382,7 @@ class EnergyLayer(nn.Module):
             self.out_r = nn.Linear(heads * d_head, d_model, bias=False)
             nn.init.normal_(self.out_r.weight, std=0.02 / math.sqrt(2))
         self._Rt = None
+        self._gate = None
         if self.epi_window:
             self.log_beta = nn.Parameter(torch.full((heads,), math.log(8.0)))
             self.epi_gain = nn.Parameter(torch.ones(heads, 1))
@@ -450,16 +498,25 @@ class EnergyLayer(nn.Module):
         hn = self.norm_in(h_seq)
         if self.conv is not None:
             hn = hn + F.silu(self.conv(hn.transpose(1, 2))[:, :, :T].transpose(1, 2))
-        U = self.u_proj(hn)
-        BU = self.B_proj(hn)
-        a_logit = self.a_proj(hn)
+        # every map from the layer input is one matmul (same parameters, concatenated at
+        # run time): u, Bu, a, η, keep, q|k, v_obs and the readout gate
+        mods = [self.u_proj, self.B_proj, self.a_proj, self.eta_proj, self.keep_proj, self.gate_proj]
+        if self.write != "none":
+            mods.append(self.Wqk)
+            if self.write_at == "obs":
+                mods.append(self.We)
+        Wcat = torch.cat([m.weight for m in mods], 0)
+        bcat = torch.cat([m.bias if m.bias is not None else m.weight.new_zeros(m.out_features)
+                          for m in mods], 0)
+        outs = F.linear(hn, Wcat, bcat).split([m.out_features for m in mods], -1)
+        U, BU, a_logit, eta_l, keep_l, self._gate = outs[:6]
         A = torch.sigmoid(a_logit)
         self._logA = F.logsigmoid(a_logit)
-        ETA = torch.sigmoid(self.eta_proj(hn))
-        KEEP = torch.sigmoid(self.keep_proj(hn))
+        ETA = torch.sigmoid(eta_l)
+        KEEP = torch.sigmoid(keep_l)
         Q = Kk = None
         if self.write != "none":
-            q, k = self.Wqk(hn).view(Bsz, T, 2, self.H, self.dh).unbind(2)
+            q, k = outs[6].reshape(Bsz, T, 2, self.H, self.dh).unbind(2)
             Q, Kk = F.normalize(q, dim=-1), F.normalize(k, dim=-1)
             if self.write == "frozen":
                 Kk = Kk.detach()
@@ -468,7 +525,7 @@ class EnergyLayer(nn.Module):
         x, S = state if state is not None else self.init_state(Bsz, h_seq.device, h_seq.dtype)
         P = self._params()
 
-        VOBS = (self.We(hn).view(Bsz, T, self.H, self.dh)
+        VOBS = (outs[7].reshape(Bsz, T, self.H, self.dh)
                 if self.write != "none" and self.write_at == "obs" else None)
         if self.solver == "picard" and not trace:
             return self._forward_picard(h_seq, hn, U, BU, A, ETA, KEEP, Q, Kk, VOBS, x, S, P, K,
@@ -541,7 +598,8 @@ class EnergyLayer(nn.Module):
         R = None
         if S is not None:
             if MEM_CHUNK != 0:   # chunkwise-parallel outer clock (exact)
-                C = MEM_CHUNK if MEM_CHUNK > 0 else (64 if T <= 4096 else 128)
+                C = (MEM_CHUNK if MEM_CHUNK > 0 else
+                     (64 if T <= 4096 else 128) if Q.is_cuda else 16)   # CPU: 16 measured ~15% faster
                 if self.ckpt_sweeps and torch.is_grad_enabled():
                     # outer clock runs once per forward: recomputing it in backward is cheap
                     # and drops its O(T·C) chunk intermediates from the saved activations
@@ -651,7 +709,8 @@ class EnergyLayer(nn.Module):
         if self._Rt is not None:
             y = y + self.out_r(rms_norm(self._Rt))
             self._Rt = None
-        out = y * F.silu(self.gate_proj(hn))
+        gate, self._gate = self._gate, None
+        out = y * F.silu(gate if gate is not None else self.gate_proj(hn))
         if self.mlp is not None:
             h1 = h_seq + out
             a, b = self.mlp.w12(self.mlp.norm(h1)).chunk(2, -1)

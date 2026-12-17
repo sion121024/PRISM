@@ -105,6 +105,9 @@ def main():
     p.add_argument("--global_layers", default="", help="layers whose episodic memory is global (needs --epi)")
     p.add_argument("--ckpt", action="store_true", help="PRISM-U: recompute descent sweeps in backward (less memory)")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--time_budget", type=float, default=0,
+                   help="train for this many seconds of training time (eval excluded) instead of --steps; "
+                        "the one-cycle lr schedule follows elapsed time")
     p.add_argument("--layer_kw", default="{}", help="extra EnergyLayer kwargs as JSON")
     p.add_argument("--a_init", type=float, default=0.0, help="PRISM-U prior decay bias (sigmoid)")
     p.add_argument("--conv", type=int, default=4, help="PRISM-U sensory conv width")
@@ -166,7 +169,18 @@ def main():
         st = model.state_floats() if hasattr(model, "state_floats") else None
         print(f"\n== {name}: params={model.num_params():,} state={st}", flush=True)
         t0, curve = time.time(), []
-        for step in range(1, cfg.steps + 1):
+        budget, t_train, next_eval = cfg.time_budget, 0.0, 0.1
+        for step in range(1, (cfg.steps if budget <= 0 else 10**9) + 1):
+            if budget > 0:     # equal wall-clock: lr follows the elapsed fraction of the budget
+                frac = min(t_train / budget, 1.0)
+                if frac < 0.05:
+                    lr = cfg.lr / 25 + (cfg.lr - cfg.lr / 25) * frac / 0.05
+                else:
+                    c = (frac - 0.05) / 0.95
+                    lr = cfg.lr / 25e4 + (cfg.lr - cfg.lr / 25e4) * 0.5 * (1 + math.cos(math.pi * c))
+                for g in opt.param_groups:
+                    g["lr"] = lr
+            ts = time.time()
             model.train()
             b = batches(train, cfg.batch_size, cfg.block, gen).to(device)
             logits = trainer(b[:, :-1].contiguous()) if trainer else model(b[:, :-1])["logits"]
@@ -175,14 +189,25 @@ def main():
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            scaler.step(opt); scaler.update(); sch.step()
-            if step % max(1, cfg.steps // 10) == 0 or step == cfg.steps:
+            scaler.step(opt); scaler.update()
+            if budget <= 0:
+                sch.step()
+            if device.type == "cuda":
+                torch.cuda.synchronize()
+            t_train += time.time() - ts
+            done = budget > 0 and t_train >= budget
+            if (budget <= 0 and (step % max(1, cfg.steps // 10) == 0 or step == cfg.steps)) or \
+               (budget > 0 and (t_train >= next_eval * budget or done)):
+                next_eval += 0.1
                 bpc, _ = eval_bpc(model, val, cfg, device)
                 curve.append((step, round(bpc, 4)))
                 print(f"  step {step:5d} train_bpc={loss.item()/math.log(2):.3f} "
-                      f"val_bpc={bpc:.4f} ({time.time()-t0:.0f}s)", flush=True)
+                      f"val_bpc={bpc:.4f} ({time.time()-t0:.0f}s, train {t_train:.0f}s)", flush=True)
+            if done:
+                break
         run = {"model": name, "params": model.num_params(), "state_floats": st,
-               "val_bpc": curve[-1][1], "curve": curve, "train_sec": round(time.time() - t0, 1)}
+               "val_bpc": curve[-1][1], "curve": curve, "train_sec": round(time.time() - t0, 1),
+               "train_only_sec": round(t_train, 1), "steps_done": step}
         if name in ("prismu", "prismu_frozen", "prismu_selfwrite"):
             run["k_sweep"] = {k: round(eval_bpc(model, val, cfg, device, K=int(k))[0], 4)
                               for k in cfg.k_sweep.split(",")}
