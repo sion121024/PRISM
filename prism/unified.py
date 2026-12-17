@@ -323,7 +323,7 @@ class EnergyLayer(nn.Module):
                  conv: int = 4, pi2_init: float = 3.0, a_init: float = 0.0,
                  readout_v: bool = True, orth_v: bool = False, write_at: str = "evidence",
                  solver: str = "seq", mlp_mult: float = 0.0, epi_window: int = 0,
-                 direct_read: bool = False, shift_key: bool = False):
+                 direct_read: bool = False, shift_key: bool = False, precond: bool = False):
         super().__init__()
         assert write in ("learned", "frozen", "none")
         self.d, self.emb, self.H, self.dh = d, emb, heads, d_head
@@ -389,6 +389,11 @@ class EnergyLayer(nn.Module):
         # precisions (active-inference style) and per-dimension step size
         self.log_pi1 = nn.Parameter(torch.full((emb,), _inv_softplus(1.0)))
         self.log_pi3 = nn.Parameter(torch.full((d,), _inv_softplus(0.5)))
+        # precond: step = (α/L) ⊙ ∇E with L ≥ λ_max(∇²E) (spectral majorizer), α ∈ (0,1):
+        # every descent step provably lowers E (Gauss-Newton part), so more inner steps never hurt
+        self.precond = precond
+        if precond:
+            alpha_init = 0.9
         self.alpha_logit = nn.Parameter(torch.full((d,), math.log(alpha_init / (1 - alpha_init))))
 
         # readout: gated projection back to the residual stream
@@ -419,12 +424,26 @@ class EnergyLayer(nn.Module):
         return x, S
 
     def _params(self):
-        return dict(
+        P = dict(
             pi1=F.softplus(self.log_pi1),
             pi2=F.softplus(self.log_pi2) if self.write != "none" else None,
             pi3=F.softplus(self.log_pi3),
             alpha=torch.sigmoid(self.alpha_logit),
         )
+        if self.precond:
+            P["alpha"] = P["alpha"] / self._majorizer(P)
+        return P
+
+    def _majorizer(self, P):
+        """Scalar L ≥ λ_max of the Gauss-Newton Hessian of E, for every x and every token:
+        J_g = W2 diag(tanh') W1 with tanh' ∈ (0,1] gives ‖J_gᵀΠ1J_g‖ ≤ ‖W2ᵀΠ1W2‖·‖W1‖², and the
+        memory and prior terms add ‖W_vᵀΠ2W_v‖ and max π3 + λ. With α ∈ (0,1) per dimension,
+        x − (α/L)⊙∇E lowers E by at least ½∇Eᵀ(α/L)∇E on that model: more inner steps never hurt."""
+        G = (self.W2.weight * P["pi1"].unsqueeze(1)).t() @ self.W2.weight      # W2ᵀΠ1W2
+        L = torch.linalg.matrix_norm(G, 2) * torch.linalg.matrix_norm(self.W1.weight, 2) ** 2
+        if self.write != "none":
+            L = L + torch.linalg.matrix_norm((self.Wv.weight * P["pi2"].unsqueeze(1)).t() @ self.Wv.weight, 2)
+        return L + P["pi3"].max() + self.lam
 
     def grad_E(self, x, u, mu, R, P, need_E: bool = True):
         """∂E/∂x, computed in closed form (no double backward), plus the energy."""
