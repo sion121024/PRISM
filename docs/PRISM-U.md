@@ -338,6 +338,11 @@ CPU에서 PRISM/Transformer step 시간 비율 ~7.5× → ~2.4×. GPU는 Triton 
 동일 CPU 시간 기준 Transformer가 여전히 0.03~0.07 앞선다(Transformer는 1.72 근처에서 정체·과적합,
 PRISM은 6000 step에서도 계속 하강). K=1은 K=2와 같은 품질을 13% 짧은 시간에 낸다(3000 step 기준).
 
+**동일 부하 속도 측정**: 같은 CPU 부하(동시 4작업)에서 1000 step: Transformer 484 s(val 2.123),
+PRISM-U K=1 945 s(val **1.966**) — step 시간 비율 **1.95×** (이전 Transformer 기록 0.2 s/step은 낮은 부하에서 측정).
+이 비율로 환산한 동일 시간 비교: ~2800 s에서 PRISM K=1 1.797 vs Transformer ~5800 step ≈ 1.79(사실상 동률),
+~6600 s에서 PRISM K=2 1.743 vs Transformer ~13700 step ≈ 1.72. PRISM K=1 12000 step 진행 중.
+
 ## 4. 정리 문서의 질문에 대한 현재 답
 
 | # | 질문 | 현재 답 |
