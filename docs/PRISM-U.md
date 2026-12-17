@@ -343,6 +343,19 @@ PRISM-U K=1 945 s(val **1.966**) — step 시간 비율 **1.95×** (이전 Trans
 이 비율로 환산한 동일 시간 비교: ~2800 s에서 PRISM K=1 1.797 vs Transformer ~5800 step ≈ 1.79(사실상 동률),
 ~6600 s에서 PRISM K=2 1.743 vs Transformer ~13700 step ≈ 1.72. PRISM K=1 12000 step 진행 중.
 
+**동일 벽시계 역전 (CPU, enwik8, seed 1, 동일 부하 환산)**:
+
+| 모델 | step | val bpc | 시간(동일 부하 기준) |
+|---|---|---|---|
+| **PRISM-U K=1, lr 5e-3** | 12000 | **1.702** | 11015 s |
+| Transformer | 23000 | 1.716 | ≈ 11040 s (23000 × 0.48 s/step) |
+| Mamba lr 3e-3 | 6000 | 1.800 | 18169 s |
+| PRISM-U K=2, lr 5e-3 | 6000 | 1.743 | 6620 s |
+
+PRISM-U는 10800 step(9845 s)에서 이미 1.704로 Transformer의 최고치(1.716, 정체)를 넘었다.
+같은 step에서 Mamba 대비: 6000 step 1.743 vs 1.800. 단일 시드이며 Transformer 시간은
+동일 부하 step 시간(0.48 s)으로 환산한 값 — GPU 동일 시간 비교는 아직 미측정.
+
 ## 4. 정리 문서의 질문에 대한 현재 답
 
 | # | 질문 | 현재 답 |
