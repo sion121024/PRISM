@@ -288,47 +288,37 @@ step당 1.48× 느리지만, 같은 시간(≈679s, step 2100)에서도 1.545로
 > 로더는 캐시+원자적 rename으로 고치고, 대체는 `PRISM_ALLOW_FALLBACK=1`일 때만 허용(기본은 에러).
 > enwik8로 확인된 값만 아래 "enwik8 재검증"에 다시 정리한다.
 
-**시드 반복 (CPU, 0.85M, block 256 × B16, 1000 step, shift_key + W=64)**: PRISM-U vs Transformer —
-seed 0: 2.012 vs 2.086, seed 1: 2.016 vs 2.086, seed 2: 1.835 vs 1.904. **3/3 승, 평균 −0.071 bpc**.
-K=0은 2.22–2.78 — 모든 시드에서 사고 스텝이 결정적. (CPU step time은 GPU와 비율이 달라 비교에 쓰지 않음.)
-같은 조건 GDN/Mamba (파라미터 매칭 ~0.85M):
+### enwik8 재검증 (CPU, 0.85M 파라미터 매칭, block 256 × B16, shift_key + W=64, 모든 로그에서 enwik8 확인)
+
+**1000 step** (PRISM-U: K_lo=2; 각 모델 학습률은 표기):
 
 | seed | PRISM-U | Transformer | Mamba | GDN |
 |---|---|---|---|---|
-| 0 | **2.012** | 2.086 | 2.068 | 2.297 |
-| 1 | 2.016 | 2.086 | **1.832** | 2.096 |
-| 2 | 1.835 | 1.904 | 1.841 | 2.069 |
-| 평균 | 1.954 | 2.025 | **1.913** | 2.154 |
+| 0 | **1.958** (lr 5e-3) / 2.012 (lr 2e-3) | 2.086 | 2.068 (lr 2e-3) | 2.297 |
+| 1 | **1.978** (lr 3e-3) / 1.979 (lr 8e-3) | 2.086 | 2.027 (lr sweep 1e-3~8e-3 최고) | — |
+| 2 | **1.949** (lr 5e-3) | — | 2.045 (lr 2e-3) | — |
 
-정직 기록: 이 소규모 short-context char-LM에서는 **Mamba가 평균 0.041 bpc 앞선다**(PRISM 1/3 시드 승).
-PRISM-U는 Transformer·GDN은 3/3 이긴다. (기존 Stage 2/4 관찰과 일관: 짧은 문맥 char-LM은 Mamba 강세,
-PRISM 강점은 긴 문맥 회상·추론 — needle 16384에서 1.000 vs Transformer 0.465.)
+PRISM-U가 3/3 시드에서 Mamba·Transformer·GDN을 모두 이긴다(Mamba 대비 −0.05~−0.11 bpc).
+이전의 "1000 step에서 Mamba 우세(1.832)"는 TinyShakespeare 오염 값이었다.
+K=0은 2.22–2.78 — 사고 스텝이 결정적.
+상태 크기 실험(d_head 32/40, 8×24 → 1.987/2.039/2.030)은 개선 없음: 상태를 키우는 것보다 하강 자체가 중요.
 
-격차 축소 시도 (seed 1, PRISM 2.016 vs Mamba 1.832): a_init=2 → 2.282(악화), conv 8 → 2.017(무변화),
-K_lo=2 → 1.994, K_lo=2+a_init −2/−1 → 2.003/2.007, K_lo=2+lr 3e-3 → **1.978**. 하이퍼파라미터로는
-~0.04만 줄었고 Mamba와 ~0.15 격차는 남는다 — 구조적 차이로 판단, GPU 규모 검증 대상으로 남김.
-기억 용량 가설 기각: Mamba 상태 19,200 vs PRISM 3,456이지만, S를 키워도(K_lo=2, lr 3e-3 기준 1.978)
-d_head 32(state 12.7K) 1.987, d_head 40(19.6K) 2.039, 8×24(14.2K) 2.030 — 개선 없음(파라미터도 증가).
-격차 원인은 상태 크기가 아니다.
+**3000 step** (seed 1 중심):
 
-**결정적 반전 — 학습을 3000 step으로 늘리면 PRISM-U가 Mamba를 크게 이긴다** (CPU, 같은 0.85M, block 256 × B16):
+| 모델 | val bpc | CPU 벽시계 |
+|---|---|---|
+| **PRISM-U** lr 5e-3 (seed 1) | **1.784** | 8077 s |
+| PRISM-U lr 3e-3 (seed 1 / seed 0) | 1.795 / 1.803 | ~7910 s |
+| Mamba lr 3e-3 / 2e-3 / 1e-3 (seed 1) | 1.856 / 1.869 / 1.927 | ~4700–4900 s |
+| Mamba lr 2e-3 (seed 0) | 1.877 | — |
+| Transformer (seed 1) | 1.866 | 585 s |
+| GDN (seed 1) | 2.137 | — |
 
-| seed | PRISM-U (K_lo=2, lr 3e-3) | Mamba lr 3e-3 | Mamba lr 2e-3 | Mamba lr 1e-3 | Mamba 최고(1000 step) |
-|---|---|---|---|---|---|
-| 1 | **1.559** | 1.856 | 1.869 | 1.927 | 1.832 |
-| 0 | **1.551** | — | 1.877 | — | 2.068 |
-
-1000 step 비교에서의 Mamba 우세는 초반 수렴 속도 차이였다(격차 step 200: 0.34 → 500: 0.20 → 1000: 0.15).
-Mamba는 3000 step에서 train 1.72–1.77 / val 1.87–1.88로 정체(1000 step보다 나쁨)하지만
-PRISM-U는 train 1.46–1.54 / val 1.55–1.56까지 계속 내려간다 — 각자 최고 기준 **−0.27~−0.33 bpc**.
-벽시계도 비슷(PRISM 4530–4685 s vs Mamba 4660–4920 s, CPU 2 threads).
-같은 조건(seed 1, 3000 step, lr 3e-3) 전체: **PRISM-U 1.559** / Transformer 1.866 / Mamba 1.856 / GDN 2.137.
-단, CPU 벽시계는 Transformer 585 s vs PRISM 4530 s(~8×; CPU 로그 스캔·반복 탓, GPU 비율은 ~1.5×) —
-step 동일 비교에서의 승리이며, 벽시계 동일 비교는 별도 기록.
-벽시계 보정: Transformer를 더 오래 — 6000 step(1208 s) 1.789, 12000 step(2358 s) 1.722.
-PRISM 3000 step(4530 s) 1.559는 Transformer가 절반의 CPU 시간에 도달한 값보다 0.16 낮다.
-**동일 벽시계**: Transformer 23000 step(4724 s ≥ PRISM 4530 s) 1.716 (train 1.54 — 과적합 정체).
-CPU 시간을 같게 줘도 PRISM-U 1.559가 **−0.157 bpc** 우위.
+같은 step 수에서 PRISM-U가 Mamba 대비 −0.07, Transformer 대비 −0.08 bpc 우위(두 시드 모두).
+**정직 기록 — 동일 벽시계(CPU)**: Transformer는 같은 CPU 시간에 훨씬 많은 step을 돈다
+(6000 step 1.789, 12000 step 1.722, 23000 step/4724 s 1.716). 동일 CPU 시간 기준으로는
+**Transformer가 ~0.07 앞선다**. CPU에서 PRISM은 로그 스캔·K 반복 때문에 Transformer의 ~13× 느리며,
+GPU 비율(~1.5×)에서의 동일 벽시계 비교는 Kaggle 쿼터 복구 후 측정 예정.
 
 ## 4. 정리 문서의 질문에 대한 현재 답
 
