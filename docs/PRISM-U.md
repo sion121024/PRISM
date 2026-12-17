@@ -326,6 +326,18 @@ GPU 비율(~1.5×)에서의 동일 벽시계 비교는 Kaggle 쿼터 복구 후 
 enwik8 학습 곡선 동일(300 step val 2.449 vs 2.445), 300 step 벽시계 779 s → 310 s.
 CPU에서 PRISM/Transformer step 시간 비율 ~7.5× → ~2.4×. GPU는 Triton scan 그대로.
 
+**ratio scan 이후 벽시계 비교 (CPU, enwik8, seed 1)**:
+
+| 모델 | step | val bpc | CPU 시간 |
+|---|---|---|---|
+| PRISM-U K=2, lr 3e-3 | 3000 | 1.796 | 3215 s (이전 7908 s, 결과 동일) |
+| PRISM-U K=1, lr 5e-3 | 3000 | 1.797 | 2796 s |
+| PRISM-U K=2, lr 5e-3 | 6000 | **1.743** | 6620 s |
+| Transformer | 12000 / 23000 | 1.722 / 1.716 | 2358 / 4724 s |
+
+동일 CPU 시간 기준 Transformer가 여전히 0.03~0.07 앞선다(Transformer는 1.72 근처에서 정체·과적합,
+PRISM은 6000 step에서도 계속 하강). K=1은 K=2와 같은 품질을 13% 짧은 시간에 낸다(3000 step 기준).
+
 ## 4. 정리 문서의 질문에 대한 현재 답
 
 | # | 질문 | 현재 답 |
