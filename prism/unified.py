@@ -91,18 +91,25 @@ def chunk_delta_rule(S0, Q, Kk, V, eta, keep, C: int = 32):
                          torch.full_like(diff, -float("inf"))).exp()
     QK = rdecay * (q @ k.transpose(-1, -2))
     tail = (c[..., -1:] - c).exp()                                         # γ_C/γ_j
-    # split the chunk axis once: indexing [:, :, n] inside the loop would make every
-    # backward step materialize a full-size zero gradient (O(N²) memory traffic)
-    Wn, Wkn, qn, QKn, kn = (z.unbind(2) for z in (W, Wk, q, QK, k))
-    rs0 = c_prev.exp().unsqueeze(-1).unbind(2)                            # γ_{i-1} on S0
-    gC = gam[..., -1].unbind(2)                                           # γ_C per chunk
-    tl_ = tail.unsqueeze(-1).unbind(2)
-    S, Rs = S0, []
+    # Only the state pass is sequential: U_n = W_n − Wk_n S_nᵀ, S_{n+1} = γ_C S_n + U_nᵀ (tail·k_n).
+    # Reads need only the states entering each chunk, so they are one batched product after the loop.
+    BH = Bsz * H
+    flat = lambda z: z.reshape(BH, N, *z.shape[3:]).unbind(1)
+    Wn, Wkn = flat(W), flat(Wk)
+    ktl = flat(tail.unsqueeze(-1) * k)                                     # (γ_C/γ_j) k_j
+    gC = gam[..., -1].reshape(BH, N, 1, 1).unbind(1)                     # γ_C per chunk
+    S = S0.reshape(BH, *S0.shape[2:])
+    Ss, Us = [], []
     for n in range(N):
-        U = Wn[n] - Wkn[n] @ S.transpose(-1, -2)                           # [B,H,C,dv]
-        Rs.append(rs0[n] * (qn[n] @ S.transpose(-1, -2)) + QKn[n] @ U)
-        S = gC[n][..., None, None] * S + (U * tl_[n]).transpose(-1, -2) @ kn[n]
-    R = torch.stack(Rs, 2).permute(0, 2, 3, 1, 4).reshape(Bsz, N * C, H, -1)[:, :T]
+        Ss.append(S)
+        U = torch.baddbmm(Wn[n], Wkn[n], S.transpose(-1, -2), alpha=-1.0)  # [BH,C,dv]
+        Us.append(U)
+        S = torch.baddbmm(gC[n] * S, U.transpose(-1, -2), ktl[n])
+    Sall = torch.stack(Ss, 1).view(Bsz, H, N, *S.shape[1:])               # [B,H,N,dv,dk]
+    Uall = torch.stack(Us, 1).view(Bsz, H, N, C, -1)
+    Rr = c_prev.exp().unsqueeze(-1) * (q @ Sall.transpose(-1, -2)) + QK @ Uall
+    R = Rr.permute(0, 2, 3, 1, 4).reshape(Bsz, N * C, H, -1)[:, :T]
+    S = S.view(Bsz, H, *S.shape[1:])
     return R, S
 
 
