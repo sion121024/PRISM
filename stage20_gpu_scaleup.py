@@ -75,18 +75,32 @@ def load_enwik8_split(n_train_chars: int, n_val_chars: int):
             val = f.read(n_val_chars)
         return train, val
 
-    # 다운로드 시도
+    # 다운로드 시도 — 공유 캐시 + 원자적 rename (병렬 실행이 같은 zip을 동시에 쓰면 깨짐)
     try:
-        print(f"Downloading enwik8 from {ENWIK8_URL} ...", flush=True)
-        zpath = "/tmp/enwik8.zip"
-        req = urllib.request.Request(ENWIK8_URL, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=60) as r, open(zpath, "wb") as f:
-            f.write(r.read())
-        with zipfile.ZipFile(zpath) as z:
-            data = z.read("enwik8")
+        zpath = os.environ.get("ENWIK8_ZIP", "/tmp/enwik8.zip")
+        data = None
+        if os.path.exists(zpath):
+            try:
+                with zipfile.ZipFile(zpath) as z:
+                    data = z.read("enwik8")
+            except Exception:
+                data = None
+        if data is None:
+            print(f"Downloading enwik8 from {ENWIK8_URL} ...", flush=True)
+            tmp = f"{zpath}.{os.getpid()}.part"
+            req = urllib.request.Request(ENWIK8_URL, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
+                f.write(r.read())
+            with zipfile.ZipFile(tmp) as z:
+                data = z.read("enwik8")
+            os.replace(tmp, zpath)
         print(f"  enwik8: {len(data):,} bytes", flush=True)
         return data[:n_train_chars], data[n_train_chars:n_train_chars + n_val_chars]
     except Exception as e:
+        if os.environ.get("PRISM_ALLOW_FALLBACK") != "1":
+            # silent dataset swaps corrupt comparisons — fail loudly unless explicitly allowed
+            raise RuntimeError(f"enwik8 unavailable ({e}); set PRISM_ALLOW_FALLBACK=1 to use "
+                               "TinyShakespeare instead") from e
         print(f"enwik8 unavailable ({e}); falling back to TinyShakespeare.", flush=True)
         url = ("https://raw.githubusercontent.com/karpathy/char-rnn/master/"
                "data/tinyshakespeare/input.txt")

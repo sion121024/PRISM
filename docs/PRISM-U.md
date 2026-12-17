@@ -281,6 +281,13 @@ step당 1.48× 느리지만, 같은 시간(≈679s, step 2100)에서도 1.545로
 파라미터 매칭 Transformer(d152) 77 MB → 2.5× (CPU 전용 log-scan 33 MB 제외 시 ~2.1×). CPU step 비용 +3~19%.
 속도 비용은 GPU 쿼터 복구 후 측정 (prof_short.py).
 
+> **정정 (데이터 오염)**: 아래 CPU 비교 일부는 `load_enwik8_split`이 병렬 실행 중 같은 `/tmp/enwik8.zip`을
+> 동시에 쓰다 깨지면 **조용히 TinyShakespeare로 대체**되어 서로 다른 데이터로 돌았다. 오염된 값:
+> seed 2 PRISM/Transformer(1.835/1.904), Mamba·GDN seed 1·2(1.832/1.841, 2.096/2.069),
+> PRISM 3000 step(1.559/1.551), PRISM lr 5e-3 seed 1(1.782) — **모두 TinyShakespeare 값이며 철회**.
+> 로더는 캐시+원자적 rename으로 고치고, 대체는 `PRISM_ALLOW_FALLBACK=1`일 때만 허용(기본은 에러).
+> enwik8로 확인된 값만 아래 "enwik8 재검증"에 다시 정리한다.
+
 **시드 반복 (CPU, 0.85M, block 256 × B16, 1000 step, shift_key + W=64)**: PRISM-U vs Transformer —
 seed 0: 2.012 vs 2.086, seed 1: 2.016 vs 2.086, seed 2: 1.835 vs 1.904. **3/3 승, 평균 −0.071 bpc**.
 K=0은 2.22–2.78 — 모든 시드에서 사고 스텝이 결정적. (CPU step time은 GPU와 비율이 달라 비교에 쓰지 않음.)
