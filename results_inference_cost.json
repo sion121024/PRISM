@@ -1,0 +1,65 @@
+[
+ {
+  "T": 256,
+  "prism_flops": 2230546.0,
+  "tf_flops": 2209168,
+  "flop_ratio": 0.9904157995396643,
+  "prism_state_kb": 210.0,
+  "tf_kv_kb": 912.0,
+  "mem_ratio": 4.3428571428571425
+ },
+ {
+  "T": 1024,
+  "prism_flops": 2230546.0,
+  "tf_flops": 3610000,
+  "flop_ratio": 1.6184378174671135,
+  "prism_state_kb": 210.0,
+  "tf_kv_kb": 3648.0,
+  "mem_ratio": 17.37142857142857
+ },
+ {
+  "T": 4096,
+  "prism_flops": 2230546.0,
+  "tf_flops": 9213328,
+  "flop_ratio": 4.13052588917691,
+  "prism_state_kb": 210.0,
+  "tf_kv_kb": 14592.0,
+  "mem_ratio": 69.48571428571428
+ },
+ {
+  "T": 16384,
+  "prism_flops": 2230546.0,
+  "tf_flops": 31626640,
+  "flop_ratio": 14.178878176016097,
+  "prism_state_kb": 210.0,
+  "tf_kv_kb": 58368.0,
+  "mem_ratio": 277.9428571428571
+ },
+ {
+  "T": 65536,
+  "prism_flops": 2230546.0,
+  "tf_flops": 121279888,
+  "flop_ratio": 54.372287323372845,
+  "prism_state_kb": 210.0,
+  "tf_kv_kb": 233472.0,
+  "mem_ratio": 1111.7714285714285
+ },
+ {
+  "T": 262144,
+  "prism_flops": 2230546.0,
+  "tf_flops": 479892880,
+  "flop_ratio": 215.14592391279982,
+  "prism_state_kb": 210.0,
+  "tf_kv_kb": 933888.0,
+  "mem_ratio": 4447.085714285714
+ },
+ {
+  "T": 1048576,
+  "prism_flops": 2230546.0,
+  "tf_flops": 1914344848,
+  "flop_ratio": 858.2404702705078,
+  "prism_state_kb": 210.0,
+  "tf_kv_kb": 3735552.0,
+  "mem_ratio": 17788.342857142856
+ }
+]
