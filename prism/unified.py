@@ -50,7 +50,7 @@ def rms_norm(x: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
     return x * x.pow(2).mean(-1, keepdim=True).add(eps).rsqrt()
 
 
-SCAN_IMPL = "auto"       # "auto" (triton on CUDA, else log) | "triton" | "log" (parallel, Heinsen) | "loop"
+SCAN_IMPL = "auto"       # "auto" (triton on CUDA, else ratio) | "triton" | "ratio" (chunked cumsum, CPU) | "log" (Heinsen) | "loop"
 SCAN_CHUNK = 64  # picard inner solve: two-level scan for T > 2·SCAN_CHUNK (0 = flat)
 from .scan_triton import HAVE_TRITON, triton_scan
 
@@ -152,9 +152,42 @@ def linear_scan(log_a: torch.Tensor, b: torch.Tensor, x0: torch.Tensor) -> torch
         return triton_scan(log_a.float().exp(), b.float(), x0.float())
     log_a, b, x0 = log_a.float(), b.float(), x0.float()
     T = log_a.shape[1]
+    if SCAN_IMPL in ("auto", "ratio") and not b.is_cuda:
+        return _ratio_scan(log_a, b, x0, RATIO_CHUNK)
     if SCAN_CHUNK and T > 2 * SCAN_CHUNK:
         return _chunked_scan(log_a, b, x0, SCAN_CHUNK)
     return _log_scan(log_a, b, x0)
+
+
+RATIO_CHUNK = 16   # CPU scan: cumsum inside chunks of this size (exp-of-difference form)
+
+
+def _ratio_scan(log_a, b, x0, C):
+    """CPU scan without logcumsumexp: inside each chunk of C, x_t = e^{c_t}(Σ_{s≤t} e^{-c_s} b_s)
+    with c the in-chunk cumulative log decay (only cumsum + 2 exp per element, ~5× cheaper than
+    the log-space scan on CPU). e^{-c} can overflow only if a chunk decays below e^-80; that
+    chunk size is then halved (C=1 is the exact plain recursion)."""
+    Bsz, T, d = b.shape
+    if C <= 1 or T == 1:                                                # plain recursion (exact)
+        out, s = [], x0
+        for t in range(T):
+            s = torch.exp(log_a[:, t]) * s + b[:, t]; out.append(s)
+        return torch.stack(out, 1)
+    pad = (-T) % C
+    if pad:
+        log_a, b = F.pad(log_a, (0, 0, 0, pad)), F.pad(b, (0, 0, 0, pad))
+    N = (T + pad) // C
+    la, bb = log_a.view(Bsz, N, C, d), b.view(Bsz, N, C, d)
+    c = torch.cumsum(la, 2)                                             # ≤ 0, bounded by one chunk
+    if C > 1 and bool(c[:, :, -1].detach().min() < -80.0):
+        return _ratio_scan(log_a[:, :T], b[:, :T], x0, C // 2)
+    ec = torch.exp(c)
+    local = ec * torch.cumsum(bb * torch.exp(-c), 2)                    # from zero state
+    if N == 1:
+        return (local + ec * x0[:, None, None]).view(Bsz, C, d)[:, :T]
+    after = _ratio_scan(c[:, :, -1], local[:, :, -1], x0, max(C, 2))   # same scan over chunk ends
+    prev = torch.cat([x0.unsqueeze(1), after[:, :-1]], 1).unsqueeze(2)  # state entering chunk n
+    return (local + ec * prev).view(Bsz, N * C, d)[:, :T]
 
 
 def _log_scan(log_a, b, x0):
