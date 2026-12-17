@@ -356,6 +356,19 @@ PRISM-U는 10800 step(9845 s)에서 이미 1.704로 Transformer의 최고치(1.7
 같은 step에서 Mamba 대비: 6000 step 1.743 vs 1.800. 단일 시드이며 Transformer 시간은
 동일 부하 step 시간(0.48 s)으로 환산한 값 — GPU 동일 시간 비교는 아직 미측정.
 
+**메모리 재측정 (저장 텐서를 storage 단위로 중복 제거)**: 이전 수치(303/195 MB, "Transformer의 ~2.1–2.5×")는
+같은 텐서를 여러 번 저장한 것을 중복 집계한 값이었다. B4 T512, 0.85M:
+
+| 모델 | saved activations |
+|---|---|
+| PRISM-U K=2 / K=1, ckpt 없음 | 278 / 233 MB |
+| PRISM-U K=2 / K=1, `--ckpt` (초기 스캔도 재계산하도록 확장) | 104 / **101 MB** |
+| Transformer (d152) | 84 MB |
+| Mamba (d200, 참조 구현) | 626 MB |
+
+`--ckpt`에서 PRISM-U는 Transformer의 **1.21×**(기울기 오차 0.0). 남은 차이의 대부분은 readout SwiGLU(32 MB, Transformer도 39 MB)
+외의 투영값들이다. Mamba 참조 구현보다 6× 적다.
+
 ## 4. 정리 문서의 질문에 대한 현재 답
 
 | # | 질문 | 현재 답 |

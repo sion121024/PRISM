@@ -578,7 +578,10 @@ class EnergyLayer(nn.Module):
                 out.append(h)
             return torch.stack(out, 1)
 
-        X = X0 = scan(BU)                       # K=0: the amortized guess
+        if self.ckpt_sweeps and torch.is_grad_enabled():
+            X = X0 = torch.utils.checkpoint.checkpoint(scan, BU, use_reentrant=False)
+        else:
+            X = X0 = scan(BU)                   # K=0: the amortized guess
         Uf = U.reshape(Bsz * T, -1)
         if halt_tol > 0:
             # adaptive inner clock, per position: a token stops descending once its
