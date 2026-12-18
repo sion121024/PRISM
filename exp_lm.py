@@ -99,6 +99,9 @@ def main():
     p.add_argument("--K_lo", type=int, default=1)
     p.add_argument("--K_hi_prob", type=float, default=-1,
                    help="PRISM-U: train with K=--K at this probability, else K_lo (default: uniform K_lo..K)")
+    p.add_argument("--deep_sup", type=float, default=-1,
+                   help="PRISM-U: on K=--K steps also train K_lo in the same batch; loss = mean of both + this weight × "
+                        "relu(CE_K − CE_Klo) so deeper descent is pushed to be no worse (−1 = off)")
     p.add_argument("--mlp", type=float, default=0.0, help="PRISM-U SwiGLU readout MLP width multiple (0 = none)")
     p.add_argument("--epi", type=int, default=0, help="PRISM-U episodic Hopfield window W (0 = none)")
     p.add_argument("--direct_read", action="store_true", help="ablation: retrieval straight to readout")
@@ -208,11 +211,16 @@ def main():
             b = batches(train, cfg.batch_size, cfg.block, gen).to(device)
             if trainer:
                 logits = trainer(b[:, :-1].contiguous())
-            elif fwd is not None:
-                logits = fwd(b[:, :-1], {"K": model.sample_K()} if hasattr(model, "sample_K") else {})
             else:
-                logits = model(b[:, :-1])["logits"]
+                run = fwd if fwd is not None else (lambda x, kw: model(x, **kw)["logits"])
+                Ks = model.sample_K() if hasattr(model, "sample_K") else None
+                logits = run(b[:, :-1], {"K": Ks} if Ks is not None else {})
             loss = F.cross_entropy(logits.reshape(-1, 256), b[:, 1:].reshape(-1))
+            if (cfg.deep_sup >= 0 and not trainer and Ks is not None
+                    and Ks > model.K_train[0]):     # deep step: also supervise the shallow descent
+                lo = F.cross_entropy(run(b[:, :-1], {"K": model.K_train[0]}).reshape(-1, 256),
+                                     b[:, 1:].reshape(-1))
+                loss = 0.5 * (loss + lo) + cfg.deep_sup * F.relu(loss - lo.detach())
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
