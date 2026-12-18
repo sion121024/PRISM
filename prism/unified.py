@@ -803,6 +803,7 @@ class PRISMU(nn.Module):
         super().__init__()
         self.vocab_size, self.K = vocab_size, K
         self.K_train = K_train if K_train is not None else (K, K)
+        self.K_hi_prob = None     # if set: K_train[1] with this probability, else K_train[0]
         self.embed = nn.Embedding(vocab_size, d_model)
         nn.init.normal_(self.embed.weight, std=0.02)
         self.layers = nn.ModuleList([EnergyLayer(d_model, **layer_kw) for _ in range(n_layers)])
@@ -815,6 +816,9 @@ class PRISMU(nn.Module):
 
     def sample_K(self) -> int:
         lo, hi = self.K_train
+        if self.K_hi_prob is not None:
+            # mostly the cheap step, sometimes the deeper one: keeps "more K is safe" for ~the cost of K_lo
+            return hi if float(torch.rand(())) < self.K_hi_prob else lo
         return int(torch.randint(lo, hi + 1, (1,)).item())
 
     def forward(self, tokens, K: Optional[int] = None, state=None, halt_tol: float = 0.0,

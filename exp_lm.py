@@ -97,6 +97,8 @@ def main():
     p.add_argument("--dec_hidden", type=int, default=256)
     p.add_argument("--K", type=int, default=4)
     p.add_argument("--K_lo", type=int, default=1)
+    p.add_argument("--K_hi_prob", type=float, default=-1,
+                   help="PRISM-U: train with K=--K at this probability, else K_lo (default: uniform K_lo..K)")
     p.add_argument("--mlp", type=float, default=0.0, help="PRISM-U SwiGLU readout MLP width multiple (0 = none)")
     p.add_argument("--epi", type=int, default=0, help="PRISM-U episodic Hopfield window W (0 = none)")
     p.add_argument("--direct_read", action="store_true", help="ablation: retrieval straight to readout")
@@ -164,6 +166,8 @@ def main():
                 l.grad_sweeps = cfg.grad_sweeps
             if hasattr(l, "ckpt_sweeps"):
                 l.ckpt_sweeps = cfg.ckpt
+        if cfg.K_hi_prob >= 0 and hasattr(model, "K_hi_prob"):
+            model.K_hi_prob = cfg.K_hi_prob
         model.train()
         trainer = (GraphedTrainer(model, (cfg.batch_size, cfg.block), device, amp=cfg.amp)
                    if device.type == "cuda" and not cfg.no_graph else None)
