@@ -84,6 +84,8 @@ def main():
     p.add_argument("--n_pairs_long", type=int, default=8)
     p.add_argument("--noise", type=int, default=64)
     p.add_argument("--n_query", type=int, default=0, help="queries per stream (0 = n_pairs_long)")
+    p.add_argument("--n_eval_long", type=int, default=1000,
+                   help="eval streams at L >= 16384 (O(L^2) attention on CPU is slow; 1000 elsewhere)")
     p.add_argument("--cost_L", default="512,2048,8192")
     p.add_argument("--cost_tokens", type=int, default=32768, help="B·L per cost step")
     p.add_argument("--skip_cost", action="store_true")
@@ -119,7 +121,8 @@ def main():
                    "curve": curve, "sec": round(sec, 1), "by_L": {}}
             for L in [int(x) for x in cfg.L_eval.split(",")]:
                 bs = max(1, min(cfg.batch_size, 65536 // L))
-                ev = NoisyRecall(1000, L, *kw, seed=77, n_query=nq).loader(bs, False)
+                ev = NoisyRecall(1000 if L < 16384 else cfg.n_eval_long, L, *kw, seed=77,
+                                 n_query=nq).loader(bs, False)
                 try:
                     run["by_L"][L] = round(evaluate(model, m, ev, cfg, device)[0], 4)
                 except torch.OutOfMemoryError:
