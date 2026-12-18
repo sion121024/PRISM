@@ -1,5 +1,49 @@
 # PRISM — Predictive Recurrent Implicit State Machine
 
+## English Overview
+
+> Perception, memory, reasoning, and action are all gradient descent on one energy function E.
+>
+> **PRISM is a recurrent neural architecture where thinking is energy minimization.** Its state is a fixed-size continuous vector x ∈ ℝ^d, and processing a token means moving x downhill on an energy function E(x). The number of descent steps K is the model's "thinking depth": more steps let the model think longer about a token, and K can be changed at inference time without retraining.
+>
+> ### Highlights
+>
+> | Area | Result |
+> |------|--------|
+> | 🏆 Reasoning | On associative recall, PRISM beats parameter-matched Mamba as difficulty rises (n_pairs=12: 0.151 vs 0.110 with fewer parameters). Mamba's compressed state collapses under load, while PRISM's explicit Hebbian memory degrades gracefully. |
+> | ☁️ GPU scale-up | On Kaggle 2×T4, the reasoning advantage holds at scale: PRISM (147K) wins 4 of 5 difficulty levels against matched Mamba (140K). |
+> | 🔁 Adaptive depth | With the same weights, raising K at inference lowers char-LM perplexity (28.67 at K=1 to 28.24 at K=16), a compute-for-accuracy trade-off Mamba does not have. |
+> | ⚡ Efficiency | diag_scan computes K-step descent in closed form, O(1) in K: up to 151× faster at K=64 with 0.4% relative error. |
+> | 🖼️ Multimodal | Text, vision, and action are terms of the same energy, with no fusion layer. Vision raises action accuracy from 0.23 to 0.71. |
+> | 🌏 Bilingual | Korean and English share one model and one state. A 12M subword model reaches sentence-level fluency (English ppl 107, Korean ppl 286). |
+> | 📊 Char-level LM | Mamba still leads here (6.45 vs 7.58 ppl), a setting that rewards fast n-gram capture. |
+>
+> ### How It Works
+>
+> The energy has four terms, each with one job:
+>
+> | Term | Role |
+> |------|------|
+> | ½‖ũ − g(x)‖²_Π1 | **Perception**: explain the current input |
+> | ½‖(I − M)x‖²_Π2 | **Memory**: agree with Hebbian fast weights M, written at test time |
+> | ½‖x − μ(x_prev)‖²_Π3 | **Reasoning**: stay consistent with a prediction from the previous state |
+> | ½λ‖x‖² | Regularization |
+>
+> PRISM runs on two clocks:
+>
+> | Clock | Ticks | Role |
+> |-------|-------|------|
+> | External t | once per token | read the input, update Hebbian memory |
+> | Internal s | K times per token | descend the energy, i.e. think |
+>
+> ### Status and Next Steps
+>
+> Verified so far at small and mid scale (up to 46M parameters on a single T4). The next milestone is scaling PRISM to 50–150M parameters to test whether the reasoning advantage holds at language-model scale, which needs more GPU compute than a free T4 provides.
+>
+> *Detailed design notes and full experiment logs follow below in Korean.*
+>
+> ---
+
 > "지각·기억·추론·행동은 전부 같은 에너지 함수 E를 경사하강하는 것."
 
 고정 크기 연속 상태 x ∈ ℝ^d가 에너지 E(x)를 내려감으로써 사고를 구현하는 순환 신경망 아키텍처.
