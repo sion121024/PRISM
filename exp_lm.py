@@ -169,7 +169,10 @@ def main():
                    if device.type == "cuda" and not cfg.no_graph else None)
         fwd = None
         if cfg.compile and trainer is None:
-            # K is drawn outside the compiled region (same RNG stream as model.forward), one graph per K
+            # K is drawn outside the compiled region (same RNG stream as model.forward), one graph per K.
+            # The CPU scan recurses over chunk ends (a few shapes per K): allow those variants.
+            torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, 64)
+            torch._dynamo.config.cache_size_limit = max(torch._dynamo.config.cache_size_limit, 64)
             fwd = torch.compile(lambda x, kw: model(x, **kw)["logits"])
         opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=0.01, betas=(0.9, 0.95))
         sch = torch.optim.lr_scheduler.OneCycleLR(opt, cfg.lr, total_steps=cfg.steps, pct_start=0.05)
