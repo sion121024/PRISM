@@ -8,7 +8,7 @@ wall-clock and, for PRISM-U, an inference K sweep and adaptive halting stats.
   python exp_lm.py --device cuda --steps 4000
 """
 
-import argparse, gc, json, math, time
+import argparse, gc, json, math, os, time
 import torch
 import torch.nn.functional as F
 
@@ -121,6 +121,8 @@ def main():
     p.add_argument("--solver", default="seq", choices=["seq", "picard"])
     p.add_argument("--write_at", default="evidence")
     p.add_argument("--out", default="results_lm.json")
+    p.add_argument("--resume", default="", help="checkpoint prefix: save at every eval, resume if present "
+                   "(survives container restarts)")
     p.add_argument("--no_graph", action="store_true")
     p.add_argument("--smoke", action="store_true")
     cfg = p.parse_args()
@@ -170,7 +172,15 @@ def main():
         print(f"\n== {name}: params={model.num_params():,} state={st}", flush=True)
         t0, curve = time.time(), []
         budget, t_train, next_eval = cfg.time_budget, 0.0, 0.1
-        for step in range(1, (cfg.steps if budget <= 0 else 10**9) + 1):
+        start, ck = 1, (f"{cfg.resume}_{name}.ckpt" if cfg.resume else "")
+        if ck and os.path.exists(ck):
+            c = torch.load(ck, map_location=device, weights_only=False)
+            model.load_state_dict(c["model"]); opt.load_state_dict(c["opt"]); sch.load_state_dict(c["sch"])
+            scaler.load_state_dict(c["scaler"]); gen.set_state(c["gen"]); torch.set_rng_state(c["rng"])
+            start, curve, t_train, next_eval = c["step"] + 1, c["curve"], c["t_train"], c["next_eval"]
+            t0 -= c["elapsed"]
+            print(f"  resumed from {ck} at step {c['step']}", flush=True)
+        for step in range(start, (cfg.steps if budget <= 0 else 10**9) + 1):
             if budget > 0:     # equal wall-clock: lr follows the elapsed fraction of the budget
                 frac = min(t_train / budget, 1.0)
                 if frac < 0.05:
@@ -203,6 +213,13 @@ def main():
                 curve.append((step, round(bpc, 4)))
                 print(f"  step {step:5d} train_bpc={loss.item()/math.log(2):.3f} "
                       f"val_bpc={bpc:.4f} ({time.time()-t0:.0f}s, train {t_train:.0f}s)", flush=True)
+                if ck:
+                    torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sch": sch.state_dict(),
+                                "scaler": scaler.state_dict(), "gen": gen.get_state(),
+                                "rng": torch.get_rng_state(), "step": step, "curve": curve,
+                                "t_train": t_train, "next_eval": next_eval,
+                                "elapsed": time.time() - t0}, ck + ".tmp")
+                    os.replace(ck + ".tmp", ck)
             if done:
                 break
         run = {"model": name, "params": model.num_params(), "state_floats": st,
