@@ -207,13 +207,36 @@ def linear_scan(log_a: torch.Tensor, b: torch.Tensor, x0: torch.Tensor) -> torch
     log_a, b, x0 = log_a.float(), b.float(), x0.float()
     T = log_a.shape[1]
     if SCAN_IMPL in ("auto", "ratio") and not b.is_cuda:
-        return _ratio_scan(log_a, b, x0, RATIO_CHUNK)
+        return _RatioScanFn.apply(log_a, b, x0)
     if SCAN_CHUNK and T > 2 * SCAN_CHUNK:
         return _chunked_scan(log_a, b, x0, SCAN_CHUNK)
     return _log_scan(log_a, b, x0)
 
 
 RATIO_CHUNK = 16   # CPU scan: cumsum inside chunks of this size (exp-of-difference form)
+
+
+class _RatioScanFn(torch.autograd.Function):
+    """x_t = e^{log_a_t} x_{t-1} + b_t with a closed-form backward: the adjoint is the same scan
+    run backwards, g_b_t = g_t + a_{t+1} g_b_{t+1}, then g_log_a_t = g_b_t·a_t·x_{t-1}. Saves only
+    log_a and the output instead of every intermediate of the chunked forward."""
+
+    @staticmethod
+    def forward(ctx, log_a, b, x0):
+        with torch.no_grad():
+            x = _ratio_scan(log_a, b, x0, RATIO_CHUNK)
+        ctx.save_for_backward(log_a, x, x0)
+        return x
+
+    @staticmethod
+    def backward(ctx, g):
+        log_a, x, x0 = ctx.saved_tensors
+        la_next = F.pad(log_a[:, 1:], (0, 0, 0, 1))                     # a_{t+1}, 0 past the end
+        gb = _ratio_scan(la_next.flip(1), g.flip(1).contiguous(), torch.zeros_like(x0), RATIO_CHUNK).flip(1)
+        x_prev = torch.cat([x0.unsqueeze(1), x[:, :-1]], 1)
+        ga = gb * torch.exp(log_a) * x_prev
+        gx0 = gb[:, 0] * torch.exp(log_a[:, 0])
+        return ga, gb, gx0
 
 
 def _ratio_scan(log_a, b, x0, C):
