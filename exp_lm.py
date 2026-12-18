@@ -124,6 +124,8 @@ def main():
     p.add_argument("--resume", default="", help="checkpoint prefix: save at every eval, resume if present "
                    "(survives container restarts)")
     p.add_argument("--no_graph", action="store_true")
+    p.add_argument("--compile", action="store_true",
+                   help="torch.compile the training forward (all models alike; CPU inductor fuses elementwise ops)")
     p.add_argument("--smoke", action="store_true")
     cfg = p.parse_args()
     if cfg.smoke:
@@ -165,6 +167,10 @@ def main():
         model.train()
         trainer = (GraphedTrainer(model, (cfg.batch_size, cfg.block), device, amp=cfg.amp)
                    if device.type == "cuda" and not cfg.no_graph else None)
+        fwd = None
+        if cfg.compile and trainer is None:
+            # K is drawn outside the compiled region (same RNG stream as model.forward), one graph per K
+            fwd = torch.compile(lambda x, kw: model(x, **kw)["logits"])
         opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=0.01, betas=(0.9, 0.95))
         sch = torch.optim.lr_scheduler.OneCycleLR(opt, cfg.lr, total_steps=cfg.steps, pct_start=0.05)
         scaler = torch.amp.GradScaler("cuda", enabled=cfg.amp and device.type == "cuda")
@@ -193,7 +199,12 @@ def main():
             ts = time.time()
             model.train()
             b = batches(train, cfg.batch_size, cfg.block, gen).to(device)
-            logits = trainer(b[:, :-1].contiguous()) if trainer else model(b[:, :-1])["logits"]
+            if trainer:
+                logits = trainer(b[:, :-1].contiguous())
+            elif fwd is not None:
+                logits = fwd(b[:, :-1], {"K": model.sample_K()} if hasattr(model, "sample_K") else {})
+            else:
+                logits = model(b[:, :-1])["logits"]
             loss = F.cross_entropy(logits.reshape(-1, 256), b[:, 1:].reshape(-1))
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
