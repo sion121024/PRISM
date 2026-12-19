@@ -217,7 +217,13 @@ def main():
             if trainer:
                 logits = trainer(b[:, :-1].contiguous())
             else:
-                run = fwd if fwd is not None else (lambda x, kw: model(x, **kw)["logits"])
+                base = fwd if fwd is not None else (lambda x, kw: model(x, **kw)["logits"])
+                if cfg.amp and device.type == "cuda":     # eager/compiled path: autocast like the graph path
+                    def run(x, kw, base=base):
+                        with torch.autocast("cuda", dtype=torch.float16):
+                            return base(x, kw).float()
+                else:
+                    run = base
                 Ks = model.sample_K() if hasattr(model, "sample_K") else None
                 logits = run(b[:, :-1], {"K": Ks} if Ks is not None else {})
             loss = F.cross_entropy(logits.reshape(-1, 256), b[:, 1:].reshape(-1))
