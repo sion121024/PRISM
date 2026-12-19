@@ -8,11 +8,14 @@ import exp_lm, prof_gpu
 from prism.train_utils import GraphedTrainer
 from stage20_gpu_scaleup import load_enwik8_split
 
+import json
 mode = sys.argv[1]; steps = int(sys.argv[2]) if len(sys.argv) > 2 else 800
+over = json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}
+warm = int(sys.argv[4]) if len(sys.argv) > 4 else 400
 dev = torch.device("cuda"); torch.manual_seed(0)
 tr_data = torch.frombuffer(bytearray(load_enwik8_split(20_000_000, 100_000)[0]), dtype=torch.uint8).long()
 gen = torch.Generator().manual_seed(0)
-m = exp_lm.build("prismu", prof_gpu.cfg_10m()).to(dev).train()
+m = exp_lm.build("prismu", prof_gpu.cfg_10m(**over)).to(dev).train()
 m.K_hi_prob = 0.10
 U.USE_FLA = mode != "graph_ref"
 stats = {}
@@ -34,7 +37,7 @@ trainer = GraphedTrainer(m, (16, 256), dev, amp=True) if mode.startswith("graph"
 t0 = time.time(); bad = 0
 for step in range(1, steps + 1):
     for g in opt.param_groups:
-        g["lr"] = 2e-3 * min(1.0, step / 400)
+        g["lr"] = 2e-3 * min(1.0, step / warm)
     b = exp_lm.batches(tr_data, 16, 256, gen).to(dev)
     if trainer:
         logits = trainer(b[:, :-1].contiguous())
@@ -48,7 +51,7 @@ for step in range(1, steps + 1):
     gn = torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
     scaler.step(opt); scaler.update()
     pfin = all(torch.isfinite(p).all() for p in m.parameters())
-    if step % 50 == 0 or not math.isfinite(loss.item()) or not pfin:
+    if step % 250 == 0 or not math.isfinite(loss.item()) or not pfin:
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16):
             _ = m(b[:4, :-1], K=1)      # eager probe of the kernel inputs
         print(f"{mode} step {step} loss {loss.item()/math.log(2):.3f} gn {gn.item():.3g} scale {scaler.get_scale():.0f} "
