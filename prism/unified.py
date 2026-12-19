@@ -86,6 +86,27 @@ def fla_delta_rule(S0, Q, Kk, V, eta, keep, dtype=None):
     return R, hT.transpose(-1, -2)
 
 
+def _sym_norm(G, v, iters: int = 2):
+    """‖G‖₂ of a symmetric PSD matrix by power iteration on the persistent vector v (updated in place).
+    Matmuls only — capturable in a CUDA graph. Gradient flows through vᵀGv with v held fixed."""
+    with torch.no_grad():
+        u = v.float()
+        for _ in range(iters):
+            u = F.normalize(G @ u, dim=0, eps=1e-12)
+        v.copy_(u)
+    return u @ (G @ u)
+
+
+def _norm2(A, v, iters: int = 2):
+    """‖A‖₂ of a rectangular A [m, n] by power iteration on AᵀA (v ∈ ℝⁿ, updated in place)."""
+    with torch.no_grad():
+        u = v.float()
+        for _ in range(iters):
+            u = F.normalize(A.t() @ (A @ u), dim=0, eps=1e-12)
+        v.copy_(u)
+    return (A @ u).norm()
+
+
 @torch.autocast("cuda", enabled=False)
 def chunk_delta_rule(S0, Q, Kk, V, eta, keep, C: int = 32):
     """Outer clock in parallel: the gated delta rule S_t = keep_t S_{t-1} + η_t (v_t − keep_t S_{t-1} k_t) k_tᵀ
@@ -454,6 +475,10 @@ class EnergyLayer(nn.Module):
         self.precond = precond
         if precond:
             alpha_init = 0.9
+            # persistent power-iteration vectors (torch spectral_norm style): SVD-free, so the
+            # majorizer can live inside a CUDA graph; refined a little on every forward
+            for name, n in (("_pv_g", dec_hidden), ("_pv_w1", d), ("_pv_v", d)):
+                self.register_buffer(name, F.normalize(torch.randn(n), dim=0), persistent=False)
         self.alpha_logit = nn.Parameter(torch.full((d,), math.log(alpha_init / (1 - alpha_init))))
 
         # readout: gated projection back to the residual stream
@@ -511,10 +536,11 @@ class EnergyLayer(nn.Module):
         with torch.autocast(self.W2.weight.device.type, enabled=False):   # spectral norms need fp32
             W2, W1, pi1 = self.W2.weight.float(), self.W1.weight.float(), P["pi1"].float()
             G = (W2 * pi1.unsqueeze(1)).t() @ W2                                  # W2ᵀΠ1W2
-            L = torch.linalg.matrix_norm(G, 2) * torch.linalg.matrix_norm(W1, 2) ** 2
+            L = _sym_norm(G, self._pv_g) * _norm2(W1, self._pv_w1) ** 2
             if self.write != "none":
                 Wv = self.Wv.weight.float()
-                L = L + torch.linalg.matrix_norm((Wv * P["pi2"].float().unsqueeze(1)).t() @ Wv, 2)
+                L = L + _sym_norm((Wv * P["pi2"].float().unsqueeze(1)).t() @ Wv, self._pv_v)
+            L = 1.1 * L      # power iteration approaches ‖·‖₂ from below: keep a safety margin
             return L + P["pi3"].float().max() + self.lam
 
     def grad_E(self, x, u, mu, R, P, need_E: bool = True):
