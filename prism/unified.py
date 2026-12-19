@@ -77,7 +77,8 @@ def fla_delta_rule(S0, Q, Kk, V, eta, keep, dtype=None):
     dt = dtype or Q.dtype
     Qs = F.pad(Q[:, 1:], (0, 0, 0, 0, 0, 1))
     g = torch.log(keep.float().clamp_min(1e-30))
-    o, hT = chunk_gated_delta_rule(Qs.to(dt), Kk.to(dt), V.to(dt), g, eta.to(dt), scale=1.0,
+    c = lambda z: z.to(dt).contiguous()      # fla's kernels index raw memory: views must be made dense
+    o, hT = chunk_gated_delta_rule(c(Qs), c(Kk), c(V), g.contiguous(), c(eta), scale=1.0,
                                    initial_state=S0.transpose(-1, -2).float().contiguous(),
                                    output_final_state=True)
     r0 = torch.einsum("bhvk,bhk->bhv", S0.float(), Q[:, 0].float()).unsqueeze(1)
