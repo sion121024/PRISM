@@ -15,8 +15,14 @@ warm = int(sys.argv[4]) if len(sys.argv) > 4 else 400
 dev = torch.device("cuda"); torch.manual_seed(0)
 tr_data = torch.frombuffer(bytearray(load_enwik8_split(20_000_000, 100_000)[0]), dtype=torch.uint8).long()
 gen = torch.Generator().manual_seed(0)
+khp = float(over.pop("_khp", 0.10))
 m = exp_lm.build("prismu", prof_gpu.cfg_10m(**over)).to(dev).train()
-m.K_hi_prob = 0.10
+m.K_hi_prob = khp
+lastK = [None]
+_sk = m.sample_K
+def sample_K():
+    lastK[0] = _sk(); return lastK[0]
+m.sample_K = sample_K
 U.USE_FLA = mode != "graph_ref"
 stats = {}
 _orig = U.fla_delta_rule
@@ -54,7 +60,7 @@ for step in range(1, steps + 1):
     if step % 250 == 0 or not math.isfinite(loss.item()) or not pfin:
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16):
             _ = m(b[:4, :-1], K=1)      # eager probe of the kernel inputs
-        print(f"{mode} step {step} loss {loss.item()/math.log(2):.3f} gn {gn.item():.3g} scale {scaler.get_scale():.0f} "
+        print(f"{mode} step {step} K {lastK[0]} loss {loss.item()/math.log(2):.3f} gn {gn.item():.3g} scale {scaler.get_scale():.0f} "
               f"params_finite {pfin} {stats} ({time.time()-t0:.0f}s)", flush=True)
     if not math.isfinite(loss.item()) or not pfin:
         bad += 1
