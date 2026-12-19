@@ -37,6 +37,7 @@ def _build_runner(script: str, args: list) -> str:
         with tarfile.open(fileobj=io.BytesIO(base64.b64decode("{_tarball_b64()}")), mode='r:gz') as t:
             t.extractall(dst)
         os.chdir(dst)
+        subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'flash-linear-attention'], check=False)
         import torch
         print('torch', torch.__version__, 'cuda', torch.cuda.is_available(), flush=True)
         cmd = [sys.executable, '-u', {script!r}] + {args!r} + ['--device', 'cuda']

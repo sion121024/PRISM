@@ -54,9 +54,17 @@ SCAN_IMPL = "auto"       # "auto" (triton on CUDA, else ratio) | "triton" | "rat
 SCAN_CHUNK = 64  # picard inner solve: two-level scan for T > 2·SCAN_CHUNK (0 = flat)
 from .scan_triton import HAVE_TRITON, triton_scan
 
+try:                                      # fused gated-delta-rule kernel (CUDA); exact vs chunk_delta_rule
+    import fla.ops.gated_delta_rule as _fla  # noqa: F401
+    HAVE_FLA = True
+except Exception:
+    HAVE_FLA = False
+USE_FLA = True   # use fla_delta_rule for the outer clock on CUDA when available
+
 MEM_CHUNK = -1   # -1 = auto (CUDA: 64 up to T=4096, else 128, T4-measured; CPU: 16) · picard outer clock: chunk size of the parallel delta rule (0 = token loop)
 
 
+@torch.autocast("cuda", enabled=False)
 def fla_delta_rule(S0, Q, Kk, V, eta, keep, dtype=None):
     """chunk_delta_rule through flash-linear-attention's fused Triton kernel (CUDA).
 
@@ -684,6 +692,9 @@ class EnergyLayer(nn.Module):
                     # and drops its O(T·C) chunk intermediates from the saved activations
                     Rt, S = torch.utils.checkpoint.checkpoint(
                         chunk_delta_rule, S, Q, Kk, VOBS, ETA, KEEP, C, use_reentrant=False)
+                elif USE_FLA and HAVE_FLA and Q.is_cuda:
+                    Rt, S = fla_delta_rule(S, Q, Kk, VOBS, ETA, KEEP, dtype=torch.float32)
+                    Rt = Rt.float()
                 else:
                     Rt, S = chunk_delta_rule(S, Q, Kk, VOBS, ETA, KEEP, C)
             else:
