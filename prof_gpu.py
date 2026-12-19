@@ -80,6 +80,22 @@ def main():
             ("mamba", lambda: exp_lm.build("mamba", cfg), None)]
     if "--fast" in __import__("sys").argv:
         rows = rows[:3]
+    if "--ablate" in __import__("sys").argv:
+        # compiled step time of PRISM-U with one part removed at a time: which part costs what
+        abl = [("K0", {}, 0), ("K1", {}, 1), ("K1 epi=0", {"epi": 0}, 1), ("K1 conv=0", {"conv": 0}, 1),
+               ("K1 mlp=0", {"mlp": 0.0}, 1), ("K1 no-write", {"layer_kw": '{"write": "none"}'}, 1),
+               ("K1 no-readout_v", {"layer_kw": '{"readout_v": false}'}, 1)]
+        for name, kw, K in abl:
+            try:
+                torch._dynamo.reset()
+                m = exp_lm.build("prismu", cfg_10m(**kw)).cuda()
+                ms, _ = step_time(_Wrap(torch.compile(m), m), False, K)
+                print(f"ablate {name:18s}: {ms:7.1f} ms/step  params={sum(p.numel() for p in m.parameters()):,}",
+                      flush=True)
+            except Exception as e:
+                print(f"ablate {name}: FAILED {type(e).__name__}: {str(e)[:300]}", flush=True)
+            torch.cuda.empty_cache()
+        return
     fns = {}
     for name, mk, K in rows:
         for graphed in (True, False):
