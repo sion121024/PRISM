@@ -353,7 +353,8 @@ class EnergyLayer(nn.Module):
                  conv: int = 4, pi2_init: float = 3.0, a_init: float = 0.0,
                  readout_v: bool = True, orth_v: bool = False, write_at: str = "evidence",
                  solver: str = "seq", mlp_mult: float = 0.0, epi_window: int = 0,
-                 direct_read: bool = False, shift_key: bool = False, precond: bool = False):
+                 direct_read: bool = False, shift_key: bool = False, precond: bool = False,
+                 delta_read: bool = False):
         super().__init__()
         assert write in ("learned", "frozen", "none")
         self.d, self.emb, self.H, self.dh = d, emb, heads, d_head
@@ -432,6 +433,15 @@ class EnergyLayer(nn.Module):
         nn.init.normal_(self.out_proj.weight, std=0.02 / math.sqrt(2))
         # read the settled state also through the memory's value lens W_v x
         # (at K=0 this holds no retrieval; as K grows W_v x → S q_t)
+        # delta readout: read the first descent step as usual and add a zero-initialised read of what
+        # further thinking changed (x_K − x_1). K=1 then reads exactly as before, and deeper descent can
+        # only add what the training signal finds useful — one readout no longer has to fit two state
+        # distributions (1-step vs fixed point)
+        self.delta_read = delta_read
+        self._X1 = None
+        if delta_read:
+            self.out_delta = nn.Linear(d, d_model, bias=False)
+            nn.init.zeros_(self.out_delta.weight)
         self.readout_v = readout_v and write != "none"
         if self.readout_v:
             self.out_v = nn.Linear(heads * d_head, d_model, bias=False)
@@ -703,10 +713,14 @@ class EnergyLayer(nn.Module):
                     break
                 nsteps += active.squeeze(-1)
                 X = self._sweep(X, x0, A, BU, Uf, R, P, scan, Bsz, T, g=g, mask=active)
+                if self.delta_read and self._X1 is None:
+                    self._X1 = X
+            if self.delta_read and self._X1 is None:
+                self._X1 = X
             steps = list(nsteps.unbind(1))
             return self._readout(h_seq, hn, X, steps, None, X[:, -1], S, False)
         if (self.use_compile and self.training and SCAN_IMPL != "loop" and self.grad_sweeps == 0
-                and not self.ckpt_sweeps
+                and not self.ckpt_sweeps and not self.delta_read
                 and X.is_cuda and not _COMPILE_BROKEN):
             # fuse all K sweeps (grad_E + scan) into a few kernels (training shapes only)
             try:
@@ -727,6 +741,10 @@ class EnergyLayer(nn.Module):
                         self._sweep, X, x0, A, BU, Uf, R, P, scan, Bsz, T, use_reentrant=False)
                 else:
                     X = self._sweep(X, x0, A, BU, Uf, R, P, scan, Bsz, T)
+            if i == 0 and self.delta_read:
+                X1 = X
+        if self.delta_read:
+            self._X1 = X if K == 0 else X1
         steps = [torch.full((Bsz,), float(K), device=h_seq.device)] * T
         return self._readout(h_seq, hn, X, steps, None, X[:, -1], S, False)
 
@@ -751,9 +769,13 @@ class EnergyLayer(nn.Module):
     def _readout(self, h_seq, hn, xs, steps_all, en_all, x, S, trace):
         Bsz, T, _ = h_seq.shape
         X = xs if torch.is_tensor(xs) else torch.stack(xs, 1)
-        y = self.out_proj(rms_norm(X))
+        X1, self._X1 = self._X1, None
+        Xr = X if X1 is None else X1
+        y = self.out_proj(rms_norm(Xr))
+        if X1 is not None:
+            y = y + self.out_delta(X - X1)
         if self.readout_v:
-            V = self.Wv(X).view(Bsz, T, self.H, self.dh)
+            V = self.Wv(Xr).view(Bsz, T, self.H, self.dh)
             y = y + self.out_v(rms_norm(V).reshape(Bsz, T, -1))
         if self._Rt is not None:
             y = y + self.out_r(rms_norm(self._Rt))

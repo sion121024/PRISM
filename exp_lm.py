@@ -192,8 +192,8 @@ def main():
         start, ck = 1, (f"{cfg.resume}_{name}.ckpt" if cfg.resume else "")
         if cfg.init and not (ck and os.path.exists(ck)):
             c = torch.load(cfg.init, map_location=device, weights_only=False)
-            model.load_state_dict(c["model"] if "model" in c else c)
-            print(f"  init weights from {cfg.init}", flush=True)
+            miss = model.load_state_dict(c["model"] if "model" in c else c, strict=False)
+            print(f"  init weights from {cfg.init} (new params: {miss.missing_keys})", flush=True)
         if ck and os.path.exists(ck):
             c = torch.load(ck, map_location=device, weights_only=False)
             model.load_state_dict(c["model"]); opt.load_state_dict(c["opt"]); sch.load_state_dict(c["sch"])
