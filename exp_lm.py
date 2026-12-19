@@ -117,6 +117,7 @@ def main():
     p.add_argument("--a_init", type=float, default=0.0, help="PRISM-U prior decay bias (sigmoid)")
     p.add_argument("--conv", type=int, default=4, help="PRISM-U sensory conv width")
     p.add_argument("--grad_sweeps", type=int, default=0)
+    p.add_argument("--init", default="", help="load model weights only (fine-tune: fresh optimizer/schedule)")
     p.add_argument("--amp", action="store_true", help="fp16 autocast + GradScaler (CUDA)")
     p.add_argument("--gdn_d", type=int, default=0)
     p.add_argument("--mamba_d", type=int, default=0)
@@ -189,6 +190,10 @@ def main():
         t0, curve = time.time(), []
         budget, t_train, next_eval = cfg.time_budget, 0.0, 0.1
         start, ck = 1, (f"{cfg.resume}_{name}.ckpt" if cfg.resume else "")
+        if cfg.init and not (ck and os.path.exists(ck)):
+            c = torch.load(cfg.init, map_location=device, weights_only=False)
+            model.load_state_dict(c["model"] if "model" in c else c)
+            print(f"  init weights from {cfg.init}", flush=True)
         if ck and os.path.exists(ck):
             c = torch.load(ck, map_location=device, weights_only=False)
             model.load_state_dict(c["model"]); opt.load_state_dict(c["opt"]); sch.load_state_dict(c["sch"])
