@@ -17,22 +17,25 @@ from prism.unified import PRISMU
 from baselines.seq_models import TransformerLM
 
 
-def make_data(n, m, E, gen):
-    H1, H2 = E, E + 1
-    seqs, labs, hops = [], [], []
+def make_data(n, m, E, gen, hops=2):
+    """m disjoint chains x0→…→x_hops; facts shuffled; query 'H_h q' asks for f^h(q).
+    Half the queries use the maximal hop count, the rest are spread over 1..hops−1."""
+    L = hops + 1
+    seqs, labs, hs = [], [], []
     for _ in range(n):
-        ent = torch.randperm(E, generator=gen)[:3 * m].view(m, 3)
-        facts = torch.cat([ent[:, :2], ent[:, 1:]], 0)              # 2m facts (a, b)
-        facts = facts[torch.randperm(2 * m, generator=gen)]
+        ent = torch.randperm(E, generator=gen)[:L * m].view(m, L)
+        facts = torch.cat([ent[:, j:j + 2] for j in range(hops)], 0)       # hops·m facts (a, b)
+        facts = facts[torch.randperm(hops * m, generator=gen)]
         c = int(torch.randint(m, (1,), generator=gen))
-        if bool(torch.rand((), generator=gen) < 0.5):
-            hop, q, a = 2, ent[c, 0], ent[c, 2]
+        if hops == 1 or bool(torch.rand((), generator=gen) < 0.5):
+            h = hops
         else:
-            j = int(torch.randint(2, (1,), generator=gen))
-            hop, q, a = 1, ent[c, j], ent[c, j + 1]
-        seqs.append(torch.cat([facts.flatten(), torch.tensor([H1 if hop == 1 else H2, int(q)])]))
-        labs.append(int(a)); hops.append(hop)
-    return torch.stack(seqs), torch.tensor(labs), torch.tensor(hops)
+            h = int(torch.randint(1, hops, (1,), generator=gen))
+        j = int(torch.randint(L - h, (1,), generator=gen))
+        q, a = ent[c, j], ent[c, j + h]
+        seqs.append(torch.cat([facts.flatten(), torch.tensor([E + h - 1, int(q)])]))
+        labs.append(int(a)); hs.append(h)
+    return torch.stack(seqs), torch.tensor(labs), torch.tensor(hs)
 
 
 def build(name, V, cfg):
@@ -56,7 +59,7 @@ def evaluate(model, X, Y, Hp, E, **kw):
     model.eval()
     pred = torch.cat([logits_of(model, X[i:i + 256], E, **kw).argmax(-1) for i in range(0, len(X), 256)])
     ok = (pred == Y).float()
-    return round(ok[Hp == 1].mean().item(), 4), round(ok[Hp == 2].mean().item(), 4)
+    return tuple(round(ok[Hp == h].mean().item(), 4) for h in range(1, int(Hp.max()) + 1))
 
 
 def main():
@@ -64,6 +67,7 @@ def main():
     p.add_argument("--models", default="prismu,prismu_sq,transformer")
     p.add_argument("--chains", type=int, default=4)
     p.add_argument("--E", type=int, default=32)
+    p.add_argument("--hops", type=int, default=2)
     p.add_argument("--n_train", type=int, default=40000)
     p.add_argument("--n_val", type=int, default=2000)
     p.add_argument("--steps", type=int, default=4000)
@@ -84,10 +88,10 @@ def main():
     p.add_argument("--out", default="results_hop.json")
     cfg = p.parse_args()
     torch.set_num_threads(1)
-    E, V = cfg.E, cfg.E + 2
+    E, V = cfg.E, cfg.E + cfg.hops
     g = torch.Generator().manual_seed(1234)
-    Xtr, Ytr, Htr = make_data(cfg.n_train, cfg.chains, E, g)
-    Xva, Yva, Hva = make_data(cfg.n_val, cfg.chains, E, g)
+    Xtr, Ytr, Htr = make_data(cfg.n_train, cfg.chains, E, g, cfg.hops)
+    Xva, Yva, Hva = make_data(cfg.n_val, cfg.chains, E, g, cfg.hops)
     if cfg.tf_d == 0:
         target = build("prismu", V, cfg).num_params()
         cfg.tf_d = min(range(32, 513, 8), key=lambda d: abs(TransformerLM(V, d, cfg.layers, heads=cfg.heads)
@@ -109,14 +113,14 @@ def main():
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step(); sch.step()
             if step % (cfg.steps // 8) == 0:
-                print(f"  step {step} loss={loss.item():.3f} acc(1hop,2hop)={evaluate(model, Xva, Yva, Hva, E)} "
+                print(f"  step {step} loss={loss.item():.3f} acc(by hop)={evaluate(model, Xva, Yva, Hva, E)} "
                       f"({time.time()-t0:.0f}s)", flush=True)
         run = {"model": name, "params": model.num_params(), "time": round(time.time() - t0, 1),
                "acc": evaluate(model, Xva, Yva, Hva, E)}
         if name.startswith("prismu"):
             run["k_sweep"] = {k: evaluate(model, Xva, Yva, Hva, E, K=int(k)) for k in cfg.k_sweep.split(",")}
-            print("  K sweep (1hop, 2hop):", run["k_sweep"], flush=True)
-        print(f"{name:12s} params={run['params']:,} acc(1hop,2hop)={run['acc']} time={run['time']}s", flush=True)
+            print("  K sweep (acc by hop):", run["k_sweep"], flush=True)
+        print(f"{name:12s} params={run['params']:,} acc(by hop)={run['acc']} time={run['time']}s", flush=True)
         res["runs"].append(run)
         json.dump(res, open(cfg.out, "w"), indent=1)
 
