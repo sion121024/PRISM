@@ -57,6 +57,26 @@ from .scan_triton import HAVE_TRITON, triton_scan
 MEM_CHUNK = -1   # -1 = auto (CUDA: 64 up to T=4096, else 128, T4-measured; CPU: 16) · picard outer clock: chunk size of the parallel delta rule (0 = token loop)
 
 
+def fla_delta_rule(S0, Q, Kk, V, eta, keep, dtype=None):
+    """chunk_delta_rule through flash-linear-attention's fused Triton kernel (CUDA).
+
+    Same recurrence: S_t = keep_t S_{t-1}(I − η_t k_t k_tᵀ) + η_t v_t k_tᵀ is fla's gated delta rule with
+    g = log keep, β = η. fla reads after the write (o_t = S_t q_t); PRISM reads before it (r_t = S_{t-1} q_t),
+    so the queries are shifted one step left and the outputs one step right (r_0 = S0 q_0).
+    fla's state is [K, V] = Sᵀ. Returns (R [B,T,H,dv], S_T) like chunk_delta_rule.
+    """
+    from fla.ops.gated_delta_rule import chunk_gated_delta_rule
+    dt = dtype or Q.dtype
+    Qs = F.pad(Q[:, 1:], (0, 0, 0, 0, 0, 1))
+    g = torch.log(keep.float().clamp_min(1e-30))
+    o, hT = chunk_gated_delta_rule(Qs.to(dt), Kk.to(dt), V.to(dt), g, eta.to(dt), scale=1.0,
+                                   initial_state=S0.transpose(-1, -2).float().contiguous(),
+                                   output_final_state=True)
+    r0 = torch.einsum("bhvk,bhk->bhv", S0.float(), Q[:, 0].float()).unsqueeze(1)
+    R = torch.cat([r0.to(o.dtype), o[:, :-1]], 1)
+    return R, hT.transpose(-1, -2)
+
+
 @torch.autocast("cuda", enabled=False)
 def chunk_delta_rule(S0, Q, Kk, V, eta, keep, C: int = 32):
     """Outer clock in parallel: the gated delta rule S_t = keep_t S_{t-1} + η_t (v_t − keep_t S_{t-1} k_t) k_tᵀ
