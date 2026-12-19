@@ -50,9 +50,23 @@ class MambaLM(_LMBase):
         return self._state
 
 
+try:
+    from fla.ops.gated_delta_rule import chunk_gated_delta_rule as _fla_gdr
+    _HAVE_FLA = True
+except Exception:
+    _HAVE_FLA = False
+
+
 class GatedDeltaLayer(nn.Module):
-    def __init__(self, d_model, heads=4, d_head=32):
+    def __init__(self, d_model, heads=4, d_head=32, mlp_mult: float = 0.0):
         super().__init__()
+        # optional SwiGLU block after the mixer (the standard Gated DeltaNet block layout)
+        self.mlp = None
+        if mlp_mult > 0:
+            hid = int(mlp_mult * d_model)
+            self.mlp = nn.ModuleDict(dict(norm=nn.LayerNorm(d_model), w12=nn.Linear(d_model, 2 * hid, bias=False),
+                                          w3=nn.Linear(hid, d_model, bias=False)))
+            nn.init.normal_(self.mlp.w3.weight, std=0.02 / math.sqrt(2))
         self.H, self.dh = heads, d_head
         self.norm = nn.LayerNorm(d_model)
         self.qkv = nn.Linear(d_model, 3 * heads * d_head, bias=False)
@@ -73,22 +87,32 @@ class GatedDeltaLayer(nn.Module):
         q, k = F.normalize(q, dim=-1), F.normalize(k, dim=-1)
         beta = torch.sigmoid(self.beta(hn))
         keep = torch.sigmoid(self.keep(hn))
-        S = h.new_zeros(B, self.H, self.dh, self.dh)
-        outs = []
-        for t in range(T):
-            S = keep[:, t, :, None, None] * S
-            err = v[:, t] - torch.einsum("bhvk,bhk->bhv", S, k[:, t])
-            S = S + (beta[:, t, :, None] * err).unsqueeze(-1) * k[:, t].unsqueeze(-2)
-            outs.append(torch.einsum("bhvk,bhk->bhv", S, q[:, t]))
-        o = torch.stack(outs, 1).reshape(B, T, -1)
+        if h.is_cuda and _HAVE_FLA:     # same recurrence through fla's fused chunk kernel (read after write)
+            with torch.autocast("cuda", enabled=False):
+                o, _ = _fla_gdr(q.float(), k.float(), v.float(), torch.log(keep.float().clamp_min(1e-30)),
+                                beta.float(), scale=1.0)
+            o = o.to(h.dtype).reshape(B, T, -1)
+        else:
+            S = h.new_zeros(B, self.H, self.dh, self.dh)
+            outs = []
+            for t in range(T):
+                S = keep[:, t, :, None, None] * S
+                err = v[:, t] - torch.einsum("bhvk,bhk->bhv", S, k[:, t])
+                S = S + (beta[:, t, :, None] * err).unsqueeze(-1) * k[:, t].unsqueeze(-2)
+                outs.append(torch.einsum("bhvk,bhk->bhv", S, q[:, t]))
+            o = torch.stack(outs, 1).reshape(B, T, -1)
         o = F.rms_norm(o, (o.shape[-1],)) * F.silu(self.gate(hn))
-        return h + self.out(o)
+        h = h + self.out(o)
+        if self.mlp is not None:
+            a, b = self.mlp.w12(self.mlp.norm(h)).chunk(2, -1)
+            h = h + self.mlp.w3(F.silu(a) * b)
+        return h
 
 
 class GatedDeltaLM(_LMBase):
-    def __init__(self, vocab_size, d_model=128, n_layers=2, heads=4, d_head=32):
+    def __init__(self, vocab_size, d_model=128, n_layers=2, heads=4, d_head=32, mlp_mult: float = 0.0):
         super().__init__(vocab_size, d_model)
-        self.layers = nn.ModuleList([GatedDeltaLayer(d_model, heads, d_head)
+        self.layers = nn.ModuleList([GatedDeltaLayer(d_model, heads, d_head, mlp_mult)
                                      for _ in range(n_layers)])
         self._state = n_layers * heads * d_head * d_head
 

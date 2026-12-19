@@ -37,6 +37,9 @@ def build(name, cfg):
                       write="frozen", **common)
     if name == "gdn":
         return GatedDeltaLM(V, cfg.gdn_d, cfg.layers, cfg.heads, cfg.d_head)
+    if name == "gdn_mlp":     # standard Gated DeltaNet block: mixer with H·dh = d_model + SwiGLU
+        return GatedDeltaLM(V, cfg.gdnm_d, cfg.layers, max(1, cfg.gdnm_d // cfg.d_head), cfg.d_head,
+                            mlp_mult=8 / 3)
     if name == "mamba":
         return MambaLM(V, cfg.mamba_d, cfg.layers)
     if name == "transformer":
@@ -120,6 +123,7 @@ def main():
     p.add_argument("--init", default="", help="load model weights only (fine-tune: fresh optimizer/schedule)")
     p.add_argument("--amp", action="store_true", help="fp16 autocast + GradScaler (CUDA)")
     p.add_argument("--gdn_d", type=int, default=0)
+    p.add_argument("--gdnm_d", type=int, default=0)
     p.add_argument("--mamba_d", type=int, default=0)
     p.add_argument("--tf_d", type=int, default=0)
     p.add_argument("--k_sweep", default="0,1,2,4,8")
@@ -153,6 +157,8 @@ def main():
 
     target = build("prismu", cfg).num_params()
     for key, cls in (("gdn_d", lambda d: GatedDeltaLM(256, d, cfg.layers, cfg.heads, cfg.d_head)),
+                     ("gdnm_d", lambda d: GatedDeltaLM(256, d, cfg.layers, max(1, d // cfg.d_head), cfg.d_head,
+                                                       mlp_mult=8 / 3)),
                      ("mamba_d", lambda d: MambaLM(256, d, cfg.layers)),
                      ("tf_d", lambda d: TransformerLM(256, d, cfg.layers, heads=cfg.heads))):
         if getattr(cfg, key) == 0:
