@@ -52,6 +52,23 @@ def step_time(model, graphed: bool, K=None, n=30, B=16, T=256):
     return (time.time() - t) / n * 1000, one
 
 
+class _Wrap(torch.nn.Module):
+    """compiled callable + the original module's parameters / K_train (for step_time)."""
+    def __init__(self, cm, m):
+        super().__init__()
+        self.m = m
+        self.cm = [cm]
+    def forward(self, x, **kw):
+        return self.cm[0](x, **kw)
+    @property
+    def K_train(self):
+        return getattr(self.m, "K_train", None)
+    @K_train.setter
+    def K_train(self, v):
+        if hasattr(self.m, "K_train"):
+            self.m.K_train = v
+
+
 def main():
     torch.backends.cuda.matmul.allow_tf32 = True
     out = {}
@@ -61,6 +78,8 @@ def main():
             ("transformer", lambda: exp_lm.build("transformer", cfg), None),
             ("gdn", lambda: exp_lm.build("gdn", cfg), None),
             ("mamba", lambda: exp_lm.build("mamba", cfg), None)]
+    if "--fast" in __import__("sys").argv:
+        rows = rows[:3]
     fns = {}
     for name, mk, K in rows:
         for graphed in (True, False):
@@ -74,6 +93,19 @@ def main():
                     fns[name] = fn
             except Exception as e:
                 print(f"{name} {graphed}: FAILED {type(e).__name__}: {e}", flush=True)
+            torch.cuda.empty_cache()
+    # full-model torch.compile (fuses the elementwise ops that dominate PRISM-U's step), both models
+    for name, mk, K in (rows[0], rows[1], rows[2]):
+        for mode in ("default", "max-autotune-no-cudagraphs"):
+            try:
+                torch._dynamo.reset()
+                m = mk().cuda()
+                cm = torch.compile(m, mode=mode)
+                ms, _ = step_time(_Wrap(cm, m), False, K)
+                out[f"{name} compile-{mode}"] = round(ms, 1)
+                print(f"{name:12s} compile[{mode}]: {ms:7.1f} ms/step", flush=True)
+            except Exception as e:
+                print(f"{name} compile[{mode}]: FAILED {type(e).__name__}: {str(e)[:300]}", flush=True)
             torch.cuda.empty_cache()
     from torch.profiler import profile, ProfilerActivity
     for name in ("prismu K1", "transformer"):
