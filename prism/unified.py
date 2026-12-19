@@ -404,7 +404,8 @@ class EnergyLayer(nn.Module):
                  readout_v: bool = True, orth_v: bool = False, write_at: str = "evidence",
                  solver: str = "seq", mlp_mult: float = 0.0, epi_window: int = 0,
                  direct_read: bool = False, shift_key: bool = False, precond: bool = False,
-                 delta_read: bool = False, conf_beta: float = 0.0, conf_vocab: int = 256):
+                 delta_read: bool = False, conf_beta: float = 0.0, conf_vocab: int = 256,
+                 state_query: bool = False):
         super().__init__()
         assert write in ("learned", "frozen", "none")
         self.d, self.emb, self.H, self.dh = d, emb, heads, d_head
@@ -484,6 +485,15 @@ class EnergyLayer(nn.Module):
         # p(o_{t+1} | x_t) = softmax(W_c x_t), trained by its own next-token CE; E gains
         # β·H[p], so descending E moves x to where the next observation is least uncertain —
         # "prediction is the same descent" (active inference's ambiguity term)
+        # state-dependent retrieval: the episodic cue is q_t + W_sq x, re-evaluated every sweep.
+        # Inner descent = alternating minimisation of E over (x, retrieval weights): each step of
+        # thought re-queries memory with the updated belief — iterative (multi-hop) retrieval, the
+        # CCCP of the Hopfield term with the cue moving with x. Without it, the evidence a token
+        # sees is fixed and extra sweeps can only re-balance it.
+        self.state_query = state_query and epi_window != 0
+        if self.state_query:
+            self.W_sq = nn.Linear(d, heads * d_head, bias=False)
+            nn.init.zeros_(self.W_sq.weight)
         self.conf = conf_beta > 0
         self._conf_X = None
         if self.conf:
@@ -751,7 +761,8 @@ class EnergyLayer(nn.Module):
                     Rs.append(torch.einsum("bhvk,bhk->bhv", S, Q[:, t]))
                     S = self._write_obs(S, VOBS[:, t], Kk[:, t], ETA[:, t], KEEP[:, t])
                 Rt = torch.stack(Rs, 1)
-            if self.epi_window:
+            self._Rmem = Rt
+            if self.epi_window and not self.state_query:
                 if self.ckpt_sweeps and torch.is_grad_enabled():
                     epi = torch.utils.checkpoint.checkpoint(
                         window_retrieve, Q, Kk, VOBS, self.log_beta.exp(), self.epi_window,
@@ -779,6 +790,8 @@ class EnergyLayer(nn.Module):
         else:
             X = X0 = scan(BU)                   # K=0: the amortized guess
         Uf = U.reshape(Bsz * T, -1)
+        if halt_tol > 0 and self.state_query:
+            halt_tol = 0.0      # adaptive halting not wired for state-dependent retrieval
         if halt_tol > 0:
             # adaptive inner clock, per position: a token stops descending once its
             # ‖∂E/∂x‖/√d < tol (its δ_t is held; μ_t still follows the moving x_{t-1})
@@ -799,6 +812,7 @@ class EnergyLayer(nn.Module):
             steps = list(nsteps.unbind(1))
             return self._readout(h_seq, hn, X, steps, None, X[:, -1], S, False)
         if (self.use_compile and self.training and SCAN_IMPL != "loop" and self.grad_sweeps == 0
+                and not self.state_query
                 and not self.ckpt_sweeps and not self.delta_read
                 and X.is_cuda and not _COMPILE_BROKEN):
             # fuse all K sweeps (grad_E + scan) into a few kernels (training shapes only)
@@ -810,7 +824,12 @@ class EnergyLayer(nn.Module):
                 steps = [torch.full((Bsz,), float(K), device=h_seq.device)] * T
                 return self._readout(h_seq, hn, Xc, steps, None, Xc[:, -1], S, False)
         nograd = K - self.grad_sweeps if (self.grad_sweeps > 0 and self.training) else 0
+        sq = self.state_query and S is not None and self.read_memory and K > 0
         for i in range(K):
+            if sq:   # re-query episodic memory with the current belief x
+                Qx = F.normalize(Q + self.W_sq(X).view(Bsz, T, self.H, self.dh), dim=-1)
+                epi = window_retrieve(Qx, Kk, VOBS, self.log_beta.exp(), self.epi_window)
+                R = (self._Rmem + self.epi_gain * epi).reshape(Bsz * T, -1)
             if i == nograd and nograd > 0:
                 # straight-through to the amortized guess, so it still learns to land near x*
                 X = X.detach() + (X0 - X0.detach())
