@@ -10,7 +10,7 @@ from stage20_gpu_scaleup import load_enwik8_split
 
 mode = sys.argv[1]; steps = int(sys.argv[2]) if len(sys.argv) > 2 else 800
 dev = torch.device("cuda"); torch.manual_seed(0)
-tr_data, _ = load_enwik8_split(20_000_000, 100_000)
+tr_data = torch.frombuffer(bytearray(load_enwik8_split(20_000_000, 100_000)[0]), dtype=torch.uint8).long()
 gen = torch.Generator().manual_seed(0)
 m = exp_lm.build("prismu", prof_gpu.cfg_10m()).to(dev).train()
 m.K_hi_prob = 0.10
