@@ -120,6 +120,8 @@ def main():
     p.add_argument("--a_init", type=float, default=0.0, help="PRISM-U prior decay bias (sigmoid)")
     p.add_argument("--conv", type=int, default=4, help="PRISM-U sensory conv width")
     p.add_argument("--grad_sweeps", type=int, default=0)
+    p.add_argument("--conf_aux", type=float, default=1.0, help="weight of each layer's own next-token CE "
+                   "(trains the predictor inside E when layer_kw conf_beta > 0)")
     p.add_argument("--init", default="", help="load model weights only (fine-tune: fresh optimizer/schedule)")
     p.add_argument("--amp", action="store_true", help="fp16 autocast + GradScaler (CUDA)")
     p.add_argument("--gdn_d", type=int, default=0)
@@ -236,6 +238,11 @@ def main():
                 Ks = model.sample_K() if hasattr(model, "sample_K") else None
                 logits = run(b[:, :-1], {"K": Ks} if Ks is not None else {})
             loss = F.cross_entropy(logits.reshape(-1, 256), b[:, 1:].reshape(-1))
+            for l in getattr(model, "layers", []):     # predictive term: each layer's own predictor
+                if getattr(l, "conf", False) and l._conf_X is not None:
+                    lc = l.W_c(l._conf_X.float()).reshape(-1, 256)
+                    loss = loss + cfg.conf_aux * F.cross_entropy(lc, b[:, 1:].reshape(-1)) / len(model.layers)
+                    l._conf_X = None
             if (cfg.deep_sup >= 0 and not trainer and Ks is not None
                     and Ks > model.K_train[0]):     # deep step: also supervise the shallow descent
                 lo = F.cross_entropy(run(b[:, :-1], {"K": model.K_train[0]}).reshape(-1, 256),

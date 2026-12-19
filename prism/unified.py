@@ -404,7 +404,7 @@ class EnergyLayer(nn.Module):
                  readout_v: bool = True, orth_v: bool = False, write_at: str = "evidence",
                  solver: str = "seq", mlp_mult: float = 0.0, epi_window: int = 0,
                  direct_read: bool = False, shift_key: bool = False, precond: bool = False,
-                 delta_read: bool = False):
+                 delta_read: bool = False, conf_beta: float = 0.0, conf_vocab: int = 256):
         super().__init__()
         assert write in ("learned", "frozen", "none")
         self.d, self.emb, self.H, self.dh = d, emb, heads, d_head
@@ -480,6 +480,15 @@ class EnergyLayer(nn.Module):
             for name, n in (("_pv_g", dec_hidden), ("_pv_w1", d), ("_pv_v", d)):
                 self.register_buffer(name, F.normalize(torch.randn(n), dim=0), persistent=False)
         self.alpha_logit = nn.Parameter(torch.full((d,), math.log(alpha_init / (1 - alpha_init))))
+        # predictive term (expected surprise): each layer owns a next-observation predictor
+        # p(o_{t+1} | x_t) = softmax(W_c x_t), trained by its own next-token CE; E gains
+        # β·H[p], so descending E moves x to where the next observation is least uncertain —
+        # "prediction is the same descent" (active inference's ambiguity term)
+        self.conf = conf_beta > 0
+        self._conf_X = None
+        if self.conf:
+            self.W_c = nn.Linear(d, conf_vocab)
+            self.log_beta_c = nn.Parameter(torch.tensor(_inv_softplus(conf_beta)))
 
         # readout: gated projection back to the residual stream
         self.out_proj = nn.Linear(d, d_model, bias=False)
@@ -524,6 +533,8 @@ class EnergyLayer(nn.Module):
             pi3=F.softplus(self.log_pi3),
             alpha=torch.sigmoid(self.alpha_logit),
         )
+        if self.conf:
+            P["beta_c"] = F.softplus(self.log_beta_c)
         if self.precond:
             P["alpha"] = P["alpha"] / self._majorizer(P)
         return P
@@ -557,12 +568,19 @@ class EnergyLayer(nn.Module):
             r = P["pi2"] * dv
             g = g + r @ self.Wv.weight
         g = g + P["pi3"] * dp + self.lam * x
+        if self.conf:                                             # β·H[softmax(W_c x)]
+            lp = F.log_softmax(self.W_c(x).float(), -1)
+            pr = lp.exp()
+            Hc = -(pr * lp).sum(-1, keepdim=True)
+            g = g + P["beta_c"] * ((-pr * (lp + Hc)).to(x.dtype) @ self.W_c.weight)
         if not need_E:
             return g, None
         E = 0.5 * (P["pi1"] * eps_in * eps_in).sum(-1)
         if R is not None:
             E = E + 0.5 * (r * dv).sum(-1)
         E = E + 0.5 * (P["pi3"] * dp * dp).sum(-1) + 0.5 * self.lam * (x * x).sum(-1)
+        if self.conf:
+            E = E + P["beta_c"] * Hc.squeeze(-1)
         return g, E
 
     def think(self, u, mu, R, P, K: int, halt_tol: float = 0.0, trace: bool = False):
@@ -831,6 +849,8 @@ class EnergyLayer(nn.Module):
         Bsz, T, _ = h_seq.shape
         X = xs if torch.is_tensor(xs) else torch.stack(xs, 1)
         X1, self._X1 = self._X1, None
+        if self.conf:
+            self._conf_X = X
         Xr = X if X1 is None else X1
         y = self.out_proj(rms_norm(Xr))
         if X1 is not None:
