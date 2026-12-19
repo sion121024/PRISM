@@ -508,11 +508,14 @@ class EnergyLayer(nn.Module):
         J_g = W2 diag(tanh') W1 with tanh' ∈ (0,1] gives ‖J_gᵀΠ1J_g‖ ≤ ‖W2ᵀΠ1W2‖·‖W1‖², and the
         memory and prior terms add ‖W_vᵀΠ2W_v‖ and max π3 + λ. With α ∈ (0,1) per dimension,
         x − (α/L)⊙∇E lowers E by at least ½∇Eᵀ(α/L)∇E on that model: more inner steps never hurt."""
-        G = (self.W2.weight * P["pi1"].unsqueeze(1)).t() @ self.W2.weight      # W2ᵀΠ1W2
-        L = torch.linalg.matrix_norm(G, 2) * torch.linalg.matrix_norm(self.W1.weight, 2) ** 2
-        if self.write != "none":
-            L = L + torch.linalg.matrix_norm((self.Wv.weight * P["pi2"].unsqueeze(1)).t() @ self.Wv.weight, 2)
-        return L + P["pi3"].max() + self.lam
+        with torch.autocast(self.W2.weight.device.type, enabled=False):   # spectral norms need fp32
+            W2, W1, pi1 = self.W2.weight.float(), self.W1.weight.float(), P["pi1"].float()
+            G = (W2 * pi1.unsqueeze(1)).t() @ W2                                  # W2ᵀΠ1W2
+            L = torch.linalg.matrix_norm(G, 2) * torch.linalg.matrix_norm(W1, 2) ** 2
+            if self.write != "none":
+                Wv = self.Wv.weight.float()
+                L = L + torch.linalg.matrix_norm((Wv * P["pi2"].float().unsqueeze(1)).t() @ Wv, 2)
+            return L + P["pi3"].float().max() + self.lam
 
     def grad_E(self, x, u, mu, R, P, need_E: bool = True):
         """∂E/∂x, computed in closed form (no double backward), plus the energy."""
