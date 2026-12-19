@@ -39,10 +39,21 @@ class GraphedTrainer:
             for l in model.layers:
                 l.use_compile = True
 
-    def __call__(self, tokens):
-        K = self.model.sample_K() if self.is_prism else None
-        if not self.on or tuple(tokens.shape) != self.shape:
-            return _Logits(self.model, K, self.amp)(tokens)
+    def warm(self):
+        """Capture every graph the run can draw (each training K) up front, so one-time costs
+        (graph capture, Triton autotuning) are not charged to a wall-clock budget."""
+        if not self.on:
+            return
+        if self.is_prism:
+            lo, hi = self.model.K_train
+            Ks = {lo, hi} if self.model.K_hi_prob is not None else set(range(lo, hi + 1))
+        else:
+            Ks = {None}
+        for K in sorted(Ks, key=lambda k: -1 if k is None else k):
+            self._capture(K)
+        torch.cuda.synchronize()
+
+    def _capture(self, K):
         if K not in self.graphs:
             fn = _Logits(self.model, K, self.amp)
             try:
@@ -50,4 +61,10 @@ class GraphedTrainer:
                     fn, (self.example,), num_warmup_iters=3, pool=self.pool)
             except TypeError:   # older torch: no shared pool
                 self.graphs[K] = torch.cuda.make_graphed_callables(fn, (self.example,), num_warmup_iters=3)
+
+    def __call__(self, tokens):
+        K = self.model.sample_K() if self.is_prism else None
+        if not self.on or tuple(tokens.shape) != self.shape:
+            return _Logits(self.model, K, self.amp)(tokens)
+        self._capture(K)
         return self.graphs[K](tokens.contiguous())

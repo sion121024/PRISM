@@ -181,6 +181,9 @@ def main():
         model.train()
         trainer = (GraphedTrainer(model, (cfg.batch_size, cfg.block), device, amp=cfg.amp)
                    if device.type == "cuda" and not cfg.no_graph else None)
+        if trainer is not None:     # capture/autotune before the clock starts (same for every model)
+            tw = time.time(); trainer.warm()
+            print(f"  graphs captured in {time.time()-tw:.0f}s (not charged to the budget)", flush=True)
         fwd = None
         if cfg.compile and trainer is None:
             # K is drawn outside the compiled region (same RNG stream as model.forward), one graph per K.
