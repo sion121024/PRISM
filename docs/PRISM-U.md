@@ -626,7 +626,11 @@ step당 효율이 넘어선 것. 정직 기록:
 - AMP에서는 **PRISM-U가 앞선다**(K=1 추론 1.584 vs 1.602~1.604). fp32 최고 Transformer(1.589)보다도 낮다.
 - 단 강한 교란: 학습 데이터가 20M 바이트라 Transformer는 44.9K step(~9 epoch)에서 **과적합**(train 1.08 / val 1.60,
   36K step 이후 val 상승). 즉 이 승리는 "데이터 제한 영역에서의 일반화 우위"이지 같은 데이터량에서의 순수 효율 우위가
-  아니다. 데이터 90M 바이트로 재실행 중(prismu-gpu-amp90 / tf-gpu-amp90).
+  아니다.
+- **데이터 90M 바이트로 재실행(과적합 제거)**: PRISM-U 27,145 step, val 1.545 (K=1 추론 **1.521**) vs
+  Transformer 45,649 step, val **1.472**. **충분한 데이터에서는 Transformer가 0.05 bpc 앞선다.**
+  20M 바이트 AMP의 PRISM 우위는 Transformer 과적합이 만든 것이었다 — 철회. GPU·충분한 데이터·같은 시간에서
+  현재 PRISM-U는 Transformer보다 약하다(처리량 1.68× 열세 + step당 효율 열세).
 
 ### "더 생각하면 좋아지는가" — 원인 진단과 고정점 미세조정
 
