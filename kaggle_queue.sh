@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# GPU runs waiting for the Kaggle weekly quota (T4, 3,000 s each, enwik8 90M, AMP).
+# Kaggle allows 2 concurrent GPU runs: launch in pairs, pull results, then the next pair.
+#   bash kaggle_queue.sh 1   # context 512, seed 1 (PRISM-U + Transformer)
+#   bash kaggle_queue.sh 2   # PRISM-U episodic window 512 (seed 0) + Mamba (param-matched, block 256)
+set -e
+cd "$(dirname "$0")"
+COMMON="--device cuda --n_train 90000000 --n_val 100000 --steps 4000 --time_budget 3000 --amp --out results_lm.json"
+PRISM="--models prismu --lr 0.002 --d_model 416 --layers 4 --d 256 --emb 128 --heads 8 --d_head 32 --dec_hidden 384 \
+ --K 4 --K_lo 1 --K_hi_prob 0.1 --mlp 2.6667 --shift_key --solver picard --k_sweep 0,1,2"
+TF="--models transformer --lr 0.001 --d_model 384 --layers 4 --heads 8 --d_head 32 --tf_d 464"
+B512="--block 512 --batch_size 8 --eval_bs 4"
+B256="--block 256 --batch_size 16 --eval_bs 8"
+case "$1" in
+  1) python kaggle_run.py push prismu-gpu-b512s1 exp_lm.py $COMMON $B512 $PRISM --epi 256 --seed 1
+     python kaggle_run.py push tf-gpu-b512s1 exp_lm.py $COMMON $B512 $TF --tf_window 512 --seed 1 ;;
+  2) python kaggle_run.py push prismu-gpu-b512e512 exp_lm.py $COMMON $B512 $PRISM --epi 512 --seed 0
+     # MambaLM is a pure-PyTorch scan (no fused kernel): record its step count next to the result
+     python kaggle_run.py push mamba-gpu-b256 exp_lm.py $COMMON $B256 --models mamba --lr 0.002 --layers 4 \
+       --d_model 416 --d 256 --emb 128 --heads 8 --d_head 32 --dec_hidden 384 --mlp 2.6667 --epi 256 --shift_key \
+       --solver picard --seed 0 ;;
+  *) echo "usage: $0 1|2"; exit 1 ;;
+esac

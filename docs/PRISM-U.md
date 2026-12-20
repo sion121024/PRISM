@@ -900,6 +900,11 @@ Transformer는 512 전체를 attention으로 본다.
 - PRISM-U가 0.029(2.1%) 앞선다. **Transformer가 2배 넓은 범위를 봐도 격차가 유지된다.** 문맥이 길어질 때
   PRISM-U의 상태와 기억은 고정 크기(S + 256칸 버퍼)이고, Transformer는 KV가 문맥에 비례한다.
 - 정직 기록: seed 1개다. seed 1 실행은 Kaggle 주간 GPU 쿼터(30 h)가 소진되어 보류했다.
+- CPU 대리 실험(0.58M, block 128, 3,000 step, 2 seed): 일화 기억 창 128(문맥 전체)은 K=1 1.619/1.622,
+  창 64는 1.623/1.617이다. 차이가 없다. 작은 모델·짧은 학습에서는 넓은 창을 활용하지 못한다.
+  창 효과는 GPU 10M 규모에서만 보였으므로, 창 512 같은 다음 결정은 GPU에서 직접 재야 한다.
+- GPU 쿼터가 돌아오면 돌릴 대기열은 `kaggle_queue.sh`에 있다. 문맥 512 seed 1(PRISM·Transformer),
+  창 512 PRISM, GPU 조건 Mamba다.
 
 ### 언어모델에 `state_query` 적용 (CPU, 0.6M, 2층, epi 64, 위 고정점 실험과 같은 설정, 3,000 step)
 
