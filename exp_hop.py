@@ -14,7 +14,7 @@ import torch
 import torch.nn.functional as F
 
 from prism.unified import PRISMU
-from baselines.seq_models import TransformerLM
+from baselines.seq_models import TransformerLM, GatedDeltaLM, MambaLM
 
 
 def make_data(n, m, E, gen, hops=2):
@@ -47,6 +47,10 @@ def build(name, V, cfg):
         return PRISMU(V, cfg.d_model, cfg.layers, K=cfg.K, K_train=(1, cfg.K), state_query=True, **common)
     if name == "transformer":
         return TransformerLM(V, cfg.tf_d, cfg.layers, heads=cfg.heads)
+    if name == "gdn":
+        return GatedDeltaLM(V, cfg.gdn_d, cfg.layers, cfg.heads, cfg.d_head)
+    if name == "mamba":
+        return MambaLM(V, cfg.mamba_d, cfg.layers)
     raise ValueError(name)
 
 
@@ -83,6 +87,8 @@ def main():
     p.add_argument("--mlp", type=float, default=0.0)
     p.add_argument("--K", type=int, default=4)
     p.add_argument("--tf_d", type=int, default=0)
+    p.add_argument("--gdn_d", type=int, default=0)
+    p.add_argument("--mamba_d", type=int, default=0)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--k_sweep", default="0,1,2,4,8,16")
     p.add_argument("--out", default="results_hop.json")
@@ -96,6 +102,13 @@ def main():
         target = build("prismu", V, cfg).num_params()
         cfg.tf_d = min(range(32, 513, 8), key=lambda d: abs(TransformerLM(V, d, cfg.layers, heads=cfg.heads)
                                                               .num_params() - target))
+    if "gdn" in cfg.models and cfg.gdn_d == 0:
+        target = build("prismu", V, cfg).num_params()
+        cfg.gdn_d = min(range(32, 1025, 8), key=lambda d: abs(GatedDeltaLM(V, d, cfg.layers, cfg.heads, cfg.d_head)
+                                                               .num_params() - target))
+    if "mamba" in cfg.models and cfg.mamba_d == 0:
+        target = build("prismu", V, cfg).num_params()
+        cfg.mamba_d = min(range(32, 1025, 8), key=lambda d: abs(MambaLM(V, d, cfg.layers).num_params() - target))
     res = {"config": vars(cfg), "runs": []}
     for name in cfg.models.split(","):
         torch.manual_seed(cfg.seed)
