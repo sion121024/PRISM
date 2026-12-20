@@ -102,6 +102,9 @@ def main():
     p.add_argument("--K_lo", type=int, default=1)
     p.add_argument("--K_hi_prob", type=float, default=-1,
                    help="PRISM-U: train with K=--K at this probability, else K_lo (default: uniform K_lo..K)")
+    p.add_argument("--K_switch", type=float, default=-1,
+                   help="PRISM-U: after this fraction of training, switch from --K_hi_prob to uniform K_lo..K "
+                        "(late thinking curriculum; -1 = off)")
     p.add_argument("--deep_sup", type=float, default=-1,
                    help="PRISM-U: on K=--K steps also train K_lo in the same batch; loss = mean of both + this weight × "
                         "relu(CE_K − CE_Klo) so deeper descent is pushed to be no worse (−1 = off)")
@@ -235,6 +238,11 @@ def main():
                             return base(x, kw).float()
                 else:
                     run = base
+                if cfg.K_switch >= 0 and hasattr(model, "K_hi_prob") and model.K_hi_prob is not None:
+                    prog = min(t_train / budget, 1.0) if budget > 0 else step / cfg.steps
+                    if prog >= cfg.K_switch:     # late curriculum: from here on sample K uniformly
+                        model.K_hi_prob = None
+                        print(f"  K_switch: uniform K {model.K_train} from step {step}", flush=True)
                 Ks = model.sample_K() if hasattr(model, "sample_K") else None
                 logits = run(b[:, :-1], {"K": Ks} if Ks is not None else {})
             loss = F.cross_entropy(logits.reshape(-1, 256), b[:, 1:].reshape(-1))
