@@ -24,15 +24,22 @@ def main():
     p.add_argument("--n_val", type=int, default=100_000)
     p.add_argument("--K", type=int, default=1)
     p.add_argument("--threads", type=int, default=4)
+    p.add_argument("--block", type=int, default=0, help="eval block length (0 = training block)")
+    p.add_argument("--attn_window", type=int, default=0,
+                   help="Transformer: impose a sliding attention window at eval (keeps attention distances "
+                        "inside the trained range when --block exceeds it)")
     a = p.parse_args()
     torch.set_num_threads(a.threads)
     cfg = types.SimpleNamespace(**json.load(open(f"{a.run_dir}/results_lm.json"))["config"])
     name = cfg.models.split(",")[0]
     model = build(name, cfg)
     model.load_state_dict(torch.load(f"{a.run_dir}/{name}_lm.pt", map_location="cpu", weights_only=True))
+    if a.attn_window and hasattr(model, "blocks"):
+        for blk in model.blocks:
+            blk.window = a.attn_window
     _, va = load_enwik8_split(cfg.n_train, a.n_val)     # same val region as training run
     val = torch.frombuffer(bytearray(va), dtype=torch.uint8).long()
-    T = cfg.block
+    T = a.block or cfg.block
     n = (len(val) - 1) // T
     kw = {"K": a.K} if name.startswith("prismu") else {}
     params = [q for q in model.parameters() if q.requires_grad]
@@ -60,7 +67,7 @@ def main():
         if (i + 1) % 50 == 0:
             print(f"  block {i+1}/{n} bpc={tot/cnt/math.log(2):.4f} ({time.time()-t0:.0f}s)", flush=True)
     bpc = tot / cnt / math.log(2)
-    print(f"{name} {a.run_dir} lr={a.lr} opt={a.opt} K={a.K} bpc={bpc:.4f} time={time.time()-t0:.0f}s", flush=True)
+    print(f"{name} {a.run_dir} block={T} lr={a.lr} opt={a.opt} K={a.K} bpc={bpc:.4f} time={time.time()-t0:.0f}s", flush=True)
 
 
 if __name__ == "__main__":
