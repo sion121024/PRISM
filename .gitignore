@@ -8,3 +8,4 @@ __pycache__/
 kaggle_out/
 results_lm.json
 results_recall.json
+modal_out/
