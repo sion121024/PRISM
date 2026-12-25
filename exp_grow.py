@@ -28,6 +28,7 @@ def main():
                    help="no growth after this fraction of training (a new layer needs time to learn)")
     p.add_argument("--layer_warmup", type=int, default=300,
                    help="a grown layer's lr ramps from 0 over this many steps (full lr at once diverges)")
+    p.add_argument("--copy_last", action="store_true", help="init a grown layer from the last layer")
     p.add_argument("--steps", type=int, default=3000)
     p.add_argument("--lr", type=float, default=3e-3)
     p.add_argument("--batch_size", type=int, default=16)
@@ -70,7 +71,7 @@ def main():
         if a.mode == "grow" and step % a.check == 0:
             if (last is not None and step - last_grow >= a.min_gap and step <= a.grow_until * a.steps and len(model.layers) < a.max_layers
                     and (last - ema) / last < a.thr):
-                new = model.grow_layer()
+                new = model.grow_layer(copy_last=a.copy_last)
                 opt.add_param_group({"params": list(new.parameters()), "lr": 0.0, "born": step})
                 last_grow = step
                 events.append({"step": step, "layers": len(model.layers), "ema_bpc": ema / math.log(2)})
