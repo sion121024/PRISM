@@ -932,6 +932,7 @@ class PRISMU(nn.Module):
         self.layers = nn.ModuleList([EnergyLayer(d_model, **layer_kw) for _ in range(n_layers)])
         for l in self.layers:
             l.use_compile = compile
+        self._layer_kw, self._d_model, self._compile = dict(layer_kw), d_model, compile
         self.norm_f = nn.LayerNorm(d_model)
         self.head = nn.Linear(d_model, vocab_size, bias=False)
         if tie_embeddings:
@@ -963,6 +964,28 @@ class PRISMU(nn.Module):
 
     def num_params(self) -> int:
         return sum(p.numel() for p in self.parameters() if p.requires_grad)
+
+    @torch.no_grad()
+    def grow_layer(self) -> "EnergyLayer":
+        """Autonomous growth: append one EnergyLayer that starts as the identity on the residual stream.
+
+        Every path from the new layer into the stream (out_proj, out_v, out_r, out_delta, MLP w3) starts at
+        zero, so the model computes exactly the same function right after growing; training then decides
+        how much the new descent contributes. Returns the new layer (its parameters must be given to the
+        optimizer)."""
+        ref = next(self.parameters())
+        layer = EnergyLayer(self._d_model, **self._layer_kw).to(device=ref.device, dtype=ref.dtype)
+        layer.use_compile = self._compile
+        for name in ("out_proj", "out_v", "out_r", "out_delta"):
+            m = getattr(layer, name, None)
+            if isinstance(m, nn.Linear):
+                nn.init.zeros_(m.weight)
+        if layer.mlp is not None:
+            nn.init.zeros_(layer.mlp.w3.weight)
+        if hasattr(self.layers[-1], "grad_sweeps"):
+            layer.grad_sweeps = self.layers[-1].grad_sweeps
+        self.layers.append(layer)
+        return layer
 
     def state_floats(self) -> int:
         """Recurrent state carried per sequence (x and S over all layers)."""
