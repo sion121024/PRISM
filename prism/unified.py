@@ -966,6 +966,18 @@ class PRISMU(nn.Module):
         return sum(p.numel() for p in self.parameters() if p.requires_grad)
 
     @torch.no_grad()
+    def zero_init_residual(self, start: int = 0):
+        """Zero every path from layers[start:] into the residual stream (ReZero-style): each such layer
+        starts as the identity and training decides how much its descent adds. Stabilises deep stacks."""
+        for layer in self.layers[start:]:
+            for name in ("out_proj", "out_v", "out_r", "out_delta"):
+                m = getattr(layer, name, None)
+                if isinstance(m, nn.Linear):
+                    nn.init.zeros_(m.weight)
+            if layer.mlp is not None:
+                nn.init.zeros_(layer.mlp.w3.weight)
+
+    @torch.no_grad()
     def grow_layer(self, copy_last: bool = False, preserve: bool = True) -> "EnergyLayer":
         """Autonomous growth: append one EnergyLayer that starts as the identity on the residual stream.
 
