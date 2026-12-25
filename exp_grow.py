@@ -57,7 +57,7 @@ def main():
         f = s / a.steps
         return a.lr * (f / 0.05 if f < 0.05 else 0.5 * (1 + math.cos(math.pi * (f - 0.05) / 0.95)))
 
-    ema, last, last_grow, events, layer_steps = None, None, 0, [], 0
+    ema, last, last_grow, events, layer_steps, skipped = None, None, 0, [], 0, 0
     t0 = time.time()
     for step in range(1, a.steps + 1):
         for g in opt.param_groups:
@@ -67,7 +67,13 @@ def main():
         loss = F.cross_entropy(model(b[:, :-1])["logits"].reshape(-1, 256), b[:, 1:].reshape(-1))
         opt.zero_grad(set_to_none=True)
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), a.clip)
+        gn = torch.nn.utils.clip_grad_norm_(model.parameters(), a.clip)
+        if not (torch.isfinite(loss) and torch.isfinite(gn)):   # non-finite step: skip, keep weights intact
+            skipped += 1
+            if skipped == 1 or skipped % 100 == 0:
+                print(f"  step {step}: non-finite loss/grad (loss={loss.item():.3g} gn={gn.item():.3g}) "
+                      f"— skipped ({skipped})", flush=True)
+            continue
         opt.step()
         layer_steps += len(model.layers)
         ema = loss.item() if ema is None else 0.98 * ema + 0.02 * loss.item()
@@ -85,7 +91,7 @@ def main():
             print(f"  step {step} layers={len(model.layers)} train_bpc={ema/math.log(2):.3f} "
                   f"({time.time()-t0:.0f}s)", flush=True)
     bpc, _ = eval_bpc(model, val, cfg, torch.device("cpu"), K=1)
-    res = dict(vars(a), val_bpc_k1=bpc, final_layers=len(model.layers), params=model.num_params(),
+    res = dict(vars(a), skipped=skipped, val_bpc_k1=bpc, final_layers=len(model.layers), params=model.num_params(),
                layer_steps=layer_steps, time=time.time() - t0, events=events)
     print(f"{a.mode} start={a.start_layers} final_layers={len(model.layers)} params={model.num_params():,} "
           f"val_bpc(K=1)={bpc:.4f} layer_steps={layer_steps} time={res['time']:.0f}s", flush=True)
