@@ -36,6 +36,7 @@ def main():
     p.add_argument("--batch_size", type=int, default=16)
     p.add_argument("--block", type=int, default=128)
     p.add_argument("--clip", type=float, default=1.0)
+    p.add_argument("--nan_dump", default="", help="save model+batch at the first non-finite step")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", default="results_grow.json")
     a = p.parse_args()
@@ -70,6 +71,9 @@ def main():
         gn = torch.nn.utils.clip_grad_norm_(model.parameters(), a.clip)
         if not (torch.isfinite(loss) and torch.isfinite(gn)):   # non-finite step: skip, keep weights intact
             skipped += 1
+            if skipped == 1 and a.nan_dump:
+                torch.save({"state": model.state_dict(), "layers": len(model.layers), "batch": b,
+                            "rng": gen.get_state()}, a.nan_dump)
             if skipped == 1 or skipped % 100 == 0:
                 print(f"  step {step}: non-finite loss/grad (loss={loss.item():.3g} gn={gn.item():.3g}) "
                       f"— skipped ({skipped})", flush=True)
