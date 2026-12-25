@@ -27,12 +27,13 @@ def main():
     p.add_argument("--epochs", type=int, default=6, help="epochs per phase")
     p.add_argument("--n_train", type=int, default=8000)
     p.add_argument("--lr", type=float, default=2e-3)
+    p.add_argument("--vocab", type=int, default=32, help="key and value vocab size (pairs <= vocab)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", default="results_grow_recall.json")
     a = p.parse_args()
     torch.set_num_threads(1)
     torch.manual_seed(a.seed)
-    KV, VV = 32, 32
+    KV, VV = a.vocab, a.vocab
     phases = [int(x) for x in a.phases.split(",")]
     model = PRISMU(KV + VV + 1, 96, a.layers, K=4, K_train=(1, 4), d=128, emb=64, heads=4, d_head=16,
                    dec_hidden=96, solver="picard", write_at="obs", epi_window=0, shift_key=True)
