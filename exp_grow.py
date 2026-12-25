@@ -24,6 +24,8 @@ def main():
     p.add_argument("--check", type=int, default=250, help="steps between growth checks")
     p.add_argument("--thr", type=float, default=0.02, help="grow if relative loss improvement < thr")
     p.add_argument("--min_gap", type=int, default=500, help="steps a new layer gets before the next check")
+    p.add_argument("--grow_until", type=float, default=0.6,
+                   help="no growth after this fraction of training (a new layer needs time to learn)")
     p.add_argument("--steps", type=int, default=3000)
     p.add_argument("--lr", type=float, default=3e-3)
     p.add_argument("--batch_size", type=int, default=16)
@@ -64,7 +66,7 @@ def main():
         layer_steps += len(model.layers)
         ema = loss.item() if ema is None else 0.98 * ema + 0.02 * loss.item()
         if a.mode == "grow" and step % a.check == 0:
-            if (last is not None and step - last_grow >= a.min_gap and len(model.layers) < a.max_layers
+            if (last is not None and step - last_grow >= a.min_gap and step <= a.grow_until * a.steps and len(model.layers) < a.max_layers
                     and (last - ema) / last < a.thr):
                 new = model.grow_layer()
                 opt.add_param_group({"params": list(new.parameters()), "lr": lr_at(step)})
