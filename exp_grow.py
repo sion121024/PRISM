@@ -37,13 +37,14 @@ def main():
     p.add_argument("--block", type=int, default=128)
     p.add_argument("--clip", type=float, default=1.0)
     p.add_argument("--nan_dump", default="", help="save model+batch at the first non-finite step")
+    p.add_argument("--layer_kw", default="{}", help="extra EnergyLayer kwargs as JSON, e.g. {\"precond\": true}")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", default="results_grow.json")
     a = p.parse_args()
     torch.set_num_threads(1)
     cfg = argparse.Namespace(d=128, emb=64, heads=4, d_head=16, dec_hidden=128, solver="picard",
                              write_at="obs", mlp=2.6667, epi=64, direct_read=False, shift_key=True,
-                             a_init=0.0, conv=4, layer_kw="{}", d_model=128, layers=a.start_layers,
+                             a_init=0.0, conv=4, layer_kw=a.layer_kw, d_model=128, layers=a.start_layers,
                              K=4, K_lo=1, block=a.block, eval_bs=16)
     torch.manual_seed(a.seed)
     gen = torch.Generator().manual_seed(a.seed)
