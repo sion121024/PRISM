@@ -26,6 +26,8 @@ def main():
     p.add_argument("--min_gap", type=int, default=500, help="steps a new layer gets before the next check")
     p.add_argument("--grow_until", type=float, default=0.6,
                    help="no growth after this fraction of training (a new layer needs time to learn)")
+    p.add_argument("--layer_warmup", type=int, default=300,
+                   help="a grown layer's lr ramps from 0 over this many steps (full lr at once diverges)")
     p.add_argument("--steps", type=int, default=3000)
     p.add_argument("--lr", type=float, default=3e-3)
     p.add_argument("--batch_size", type=int, default=16)
@@ -55,7 +57,7 @@ def main():
     t0 = time.time()
     for step in range(1, a.steps + 1):
         for g in opt.param_groups:
-            g["lr"] = lr_at(step)
+            g["lr"] = lr_at(step) * min(1.0, (step - g.get("born", 0)) / a.layer_warmup if "born" in g else 1.0)
         model.train()
         b = batches(train, a.batch_size, a.block, gen)
         loss = F.cross_entropy(model(b[:, :-1])["logits"].reshape(-1, 256), b[:, 1:].reshape(-1))
@@ -69,7 +71,7 @@ def main():
             if (last is not None and step - last_grow >= a.min_gap and step <= a.grow_until * a.steps and len(model.layers) < a.max_layers
                     and (last - ema) / last < a.thr):
                 new = model.grow_layer()
-                opt.add_param_group({"params": list(new.parameters()), "lr": lr_at(step)})
+                opt.add_param_group({"params": list(new.parameters()), "lr": 0.0, "born": step})
                 last_grow = step
                 events.append({"step": step, "layers": len(model.layers), "ema_bpc": ema / math.log(2)})
                 print(f"  step {step}: loss stalled ({(last-ema)/last:+.3%}) → grow to {len(model.layers)} layers "
