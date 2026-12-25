@@ -38,6 +38,7 @@ def main():
     p.add_argument("--clip", type=float, default=1.0)
     p.add_argument("--nan_dump", default="", help="save model+batch at the first non-finite step")
     p.add_argument("--layer_kw", default="{}", help="extra EnergyLayer kwargs as JSON, e.g. {\"precond\": true}")
+    p.add_argument("--new_lr_mult", type=float, default=1.0, help="lr multiplier for grown layers (catch-up)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", default="results_grow.json")
     a = p.parse_args()
@@ -63,7 +64,7 @@ def main():
     t0 = time.time()
     for step in range(1, a.steps + 1):
         for g in opt.param_groups:
-            g["lr"] = lr_at(step) * min(1.0, (step - g.get("born", 0)) / a.layer_warmup if "born" in g else 1.0)
+            g["lr"] = lr_at(step) * (min(1.0, (step - g["born"]) / a.layer_warmup) * a.new_lr_mult if "born" in g else 1.0)
         model.train()
         b = batches(train, a.batch_size, a.block, gen)
         loss = F.cross_entropy(model(b[:, :-1])["logits"].reshape(-1, 256), b[:, 1:].reshape(-1))
