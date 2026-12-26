@@ -30,6 +30,7 @@ def main():
     p.add_argument("--vocab", type=int, default=32, help="key and value vocab size (pairs <= vocab)")
     p.add_argument("--zero_res", type=int, default=-1, help="zero-init residual paths of layers[i:] (-1 = off)")
     p.add_argument("--clip", type=float, default=1.0)
+    p.add_argument("--heads", type=int, default=4)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", default="results_grow_recall.json")
     a = p.parse_args()
@@ -37,7 +38,7 @@ def main():
     torch.manual_seed(a.seed)
     KV, VV = a.vocab, a.vocab
     phases = [int(x) for x in a.phases.split(",")]
-    model = PRISMU(KV + VV + 1, 96, a.layers, K=4, K_train=(1, 4), d=128, emb=64, heads=4, d_head=16,
+    model = PRISMU(KV + VV + 1, 96, a.layers, K=4, K_train=(1, 4), d=128, emb=64, heads=a.heads, d_head=16,
                    dec_hidden=96, solver="picard", write_at="obs", epi_window=0, shift_key=True)
     if a.zero_res >= 0:
         model.zero_init_residual(a.zero_res)
