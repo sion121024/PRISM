@@ -1001,6 +1001,64 @@ class PRISMU(nn.Module):
         self.layers.append(layer)
         return layer
 
+    @torch.no_grad()
+    def grow_heads(self, n_new: int, layers=None) -> list:
+        """Autonomous memory growth: add n_new fast-memory heads to each layer (or to `layers`).
+
+        A new head enters E only through its rows of W_v (memory term ½‖W_v x − r‖²_Π2) and leaves only
+        through its columns of out_v / out_r. Those start at zero, so the new head's energy term is constant
+        in x and its readout is zero: the model computes exactly the same function after growing. Its cue,
+        key, write and forget gates start like a fresh head's. Parameters are replaced, so the optimizer
+        must be rebuilt afterwards. Returns the grown layers."""
+        grown = []
+        for li in (range(len(self.layers)) if layers is None else layers):
+            L = self.layers[li]
+            if L.write == "none" or n_new <= 0:
+                continue
+            H, dh, H2 = L.H, L.dh, L.H + n_new
+            assert not L.direct_read, "direct_read normalises r over all heads: growth would not preserve it"
+            ref = L.Wv.weight
+
+            def rows(lin, new_rows, blocks=1):
+                """Linear with extra output rows; the output is `blocks` equal chunks, each grown."""
+                W = lin.weight.view(blocks, -1, lin.in_features)
+                W = torch.cat([W, new_rows.view(blocks, -1, lin.in_features).to(W)], 1)
+                m = nn.Linear(lin.in_features, W.shape[0] * W.shape[1], bias=lin.bias is not None).to(ref)
+                m.weight.copy_(W.reshape(-1, lin.in_features))
+                if lin.bias is not None:
+                    m.bias.copy_(torch.cat([lin.bias.view(blocks, -1),
+                                            new_rows.new_zeros(blocks, new_rows.shape[0] // blocks)], 1).view(-1))
+                return m
+
+            def cols(lin):
+                m = nn.Linear(lin.in_features + n_new * dh, lin.out_features, bias=lin.bias is not None).to(ref)
+                m.weight.zero_(); m.weight[:, :lin.in_features].copy_(lin.weight)
+                if lin.bias is not None:
+                    m.bias.copy_(lin.bias)
+                return m
+
+            fresh = nn.Linear(L.Wqk.in_features, 2 * n_new * dh, bias=False).to(ref)
+            L.Wqk = rows(L.Wqk, fresh.weight, blocks=2)
+            L.Wv = rows(L.Wv, torch.zeros(n_new * dh, L.Wv.in_features))
+            L.log_pi2 = nn.Parameter(torch.cat([L.log_pi2, L.log_pi2[-dh:].clone().repeat(n_new)]))
+            if hasattr(L, "We"):
+                L.We = rows(L.We, nn.Linear(L.We.in_features, n_new * dh, bias=False).to(ref).weight)
+            eta = rows(L.eta_proj, torch.zeros(n_new, L.eta_proj.in_features))
+            keep = rows(L.keep_proj, torch.zeros(n_new, L.keep_proj.in_features))
+            keep.bias[H:] = 4.0
+            L.eta_proj, L.keep_proj = eta, keep
+            if L.epi_window:
+                L.log_beta = nn.Parameter(torch.cat([L.log_beta, L.log_beta.new_full((n_new,), math.log(8.0))]))
+                L.epi_gain = nn.Parameter(torch.cat([L.epi_gain, L.epi_gain.new_ones(n_new, 1)]))
+            if getattr(L, "state_query", False):
+                L.W_sq = rows(L.W_sq, torch.zeros(n_new * dh, L.W_sq.in_features))
+            for name in ("out_v", "out_r"):
+                if isinstance(getattr(L, name, None), nn.Linear):
+                    setattr(L, name, cols(getattr(L, name)))
+            L.H = H2
+            grown.append(L)
+        return grown
+
     def state_floats(self) -> int:
         """Recurrent state carried per sequence (x and S over all layers)."""
         n = 0
