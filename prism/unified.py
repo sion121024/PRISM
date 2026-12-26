@@ -1015,7 +1015,10 @@ class PRISMU(nn.Module):
         ≈ 1e-4) and zero readout columns: the head already writes a real memory and its read already gets a
         gradient, while its energy term barely touches x, so the function is preserved up to ~Π2. The head is
         an "uncertain new memory" whose precision is learned up. "zero" keeps W_v rows at zero (exact).
-        (Random readout columns with zero W_v were tried: exact too, but W_v's gradient explodes ~300×.)"""
+        (Random readout columns with zero W_v were tried: exact too, but W_v's gradient explodes ~300×.)
+        init="split" duplicates existing heads instead (Net2Net-style): each copy keeps the parent's key, value
+        and gates, both halves of the pair carry half the parent's precision Π2 and half its readout, so E and
+        the output are unchanged; small key noise breaks the symmetry so the two copies can specialise."""
         grown = []
         for li in (range(len(self.layers)) if layers is None else layers):
             L = self.layers[li]
@@ -1043,6 +1046,10 @@ class PRISMU(nn.Module):
                     m.bias.copy_(lin.bias)
                 return m
 
+            if init == "split":
+                self._split_heads(L, n_new, H, dh)
+                grown.append(L)
+                continue
             fresh = nn.Linear(L.Wqk.in_features, 2 * n_new * dh, bias=False).to(ref)
             L.Wqk = rows(L.Wqk, fresh.weight, blocks=2)
             quiet = init == "quiet"
@@ -1068,6 +1075,50 @@ class PRISMU(nn.Module):
             L.H = H2
             grown.append(L)
         return grown
+
+    @staticmethod
+    def _split_heads(L, n_new: int, H: int, dh: int, noise: float = 1e-2):
+        """Duplicate heads 0..n_new-1 of layer L (see grow_heads(init="split"))."""
+        assert n_new <= H, "split can at most double the heads"
+        src = torch.arange(n_new)
+        dims = (src[:, None] * dh + torch.arange(dh)).reshape(-1)          # feature rows of the parent heads
+
+        def dup_rows(lin, idx, blocks=1, jitter=0.0):
+            W = lin.weight.view(blocks, -1, lin.in_features)
+            extra = W[:, idx].clone()
+            if jitter:
+                extra += jitter * W.std() * torch.randn_like(extra)
+            m = nn.Linear(lin.in_features, W.shape[0] * (W.shape[1] + len(idx)), bias=lin.bias is not None).to(W)
+            m.weight.copy_(torch.cat([W, extra], 1).reshape(-1, lin.in_features))
+            if lin.bias is not None:
+                b = lin.bias.view(blocks, -1)
+                m.bias.copy_(torch.cat([b, b[:, idx]], 1).reshape(-1))
+            return m
+
+        L.Wqk = dup_rows(L.Wqk, dims, blocks=2, jitter=noise)
+        L.Wv = dup_rows(L.Wv, dims)
+        if hasattr(L, "We"):
+            L.We = dup_rows(L.We, dims)
+        L.eta_proj = dup_rows(L.eta_proj, src)
+        L.keep_proj = dup_rows(L.keep_proj, src)
+        half = torch.log(torch.expm1(F.softplus(L.log_pi2[dims]) / 2))       # softplus⁻¹(Π2 / 2)
+        lp = L.log_pi2.detach().clone(); lp[dims] = half
+        L.log_pi2 = nn.Parameter(torch.cat([lp, half]))
+        if L.epi_window:
+            L.log_beta = nn.Parameter(torch.cat([L.log_beta, L.log_beta[src]]))
+            L.epi_gain = nn.Parameter(torch.cat([L.epi_gain, L.epi_gain[src]]))
+        if getattr(L, "state_query", False):
+            L.W_sq = dup_rows(L.W_sq, dims)
+        for name in ("out_v", "out_r"):
+            lin = getattr(L, name, None)
+            if isinstance(lin, nn.Linear):
+                W = lin.weight.clone(); W[:, dims] /= 2
+                m = nn.Linear(lin.in_features + len(dims), lin.out_features, bias=lin.bias is not None).to(W)
+                m.weight.copy_(torch.cat([W, W[:, dims]], 1))
+                if lin.bias is not None:
+                    m.bias.copy_(lin.bias)
+                setattr(L, name, m)
+        L.H = H + n_new
 
     def state_floats(self) -> int:
         """Recurrent state carried per sequence (x and S over all layers)."""

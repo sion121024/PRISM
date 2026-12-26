@@ -34,7 +34,7 @@ def main():
     p.add_argument("--axis", default="layers", choices=["layers", "heads"], help="what grows: depth or memory width")
     p.add_argument("--head_step", type=int, default=2)
     p.add_argument("--max_heads", type=int, default=8)
-    p.add_argument("--head_init", default="zero", choices=["zero", "quiet"])
+    p.add_argument("--head_init", default="zero", choices=["zero", "quiet", "split"])
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", default="results_grow_recall.json")
     a = p.parse_args()
