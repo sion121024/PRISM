@@ -1002,14 +1002,20 @@ class PRISMU(nn.Module):
         return layer
 
     @torch.no_grad()
-    def grow_heads(self, n_new: int, layers=None) -> list:
+    def grow_heads(self, n_new: int, layers=None, init: str = "zero") -> list:
         """Autonomous memory growth: add n_new fast-memory heads to each layer (or to `layers`).
 
         A new head enters E only through its rows of W_v (memory term ½‖W_v x − r‖²_Π2) and leaves only
         through its columns of out_v / out_r. Those start at zero, so the new head's energy term is constant
         in x and its readout is zero: the model computes exactly the same function after growing. Its cue,
         key, write and forget gates start like a fresh head's. Parameters are replaced, so the optimizer
-        must be rebuilt afterwards. Returns the grown layers."""
+        must be rebuilt afterwards. Returns the grown layers.
+
+        init="quiet" instead gives the new head fresh random W_v rows but near-zero precision Π2 (softplus
+        ≈ 1e-4) and zero readout columns: the head already writes a real memory and its read already gets a
+        gradient, while its energy term barely touches x, so the function is preserved up to ~Π2. The head is
+        an "uncertain new memory" whose precision is learned up. "zero" keeps W_v rows at zero (exact).
+        (Random readout columns with zero W_v were tried: exact too, but W_v's gradient explodes ~300×.)"""
         grown = []
         for li in (range(len(self.layers)) if layers is None else layers):
             L = self.layers[li]
@@ -1039,8 +1045,12 @@ class PRISMU(nn.Module):
 
             fresh = nn.Linear(L.Wqk.in_features, 2 * n_new * dh, bias=False).to(ref)
             L.Wqk = rows(L.Wqk, fresh.weight, blocks=2)
-            L.Wv = rows(L.Wv, torch.zeros(n_new * dh, L.Wv.in_features))
-            L.log_pi2 = nn.Parameter(torch.cat([L.log_pi2, L.log_pi2[-dh:].clone().repeat(n_new)]))
+            quiet = init == "quiet"
+            L.Wv = rows(L.Wv, nn.Linear(L.Wv.in_features, n_new * dh, bias=False).to(ref).weight if quiet
+                        else torch.zeros(n_new * dh, L.Wv.in_features))
+            new_pi2 = (L.log_pi2.new_full((n_new * dh,), _inv_softplus(1e-4)) if quiet
+                       else L.log_pi2[-dh:].clone().repeat(n_new))
+            L.log_pi2 = nn.Parameter(torch.cat([L.log_pi2, new_pi2]))
             if hasattr(L, "We"):
                 L.We = rows(L.We, nn.Linear(L.We.in_features, n_new * dh, bias=False).to(ref).weight)
             eta = rows(L.eta_proj, torch.zeros(n_new, L.eta_proj.in_features))

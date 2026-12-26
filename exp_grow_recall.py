@@ -34,6 +34,7 @@ def main():
     p.add_argument("--axis", default="layers", choices=["layers", "heads"], help="what grows: depth or memory width")
     p.add_argument("--head_step", type=int, default=2)
     p.add_argument("--max_heads", type=int, default=8)
+    p.add_argument("--head_init", default="zero", choices=["zero", "quiet"])
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", default="results_grow_recall.json")
     a = p.parse_args()
@@ -87,7 +88,7 @@ def main():
                 model.grow_layer(copy_last=True)
                 print(f"  → recall {r:.3f} < {a.acc_thr}: grow to {len(model.layers)} layers", flush=True)
             elif a.axis == "heads" and model.layers[0].H < a.max_heads:
-                model.grow_heads(min(a.head_step, a.max_heads - model.layers[0].H))
+                model.grow_heads(min(a.head_step, a.max_heads - model.layers[0].H), init=a.head_init)
                 print(f"  → recall {r:.3f} < {a.acc_thr}: grow to {model.layers[0].H} memory heads "
                       f"({model.num_params():,} params)", flush=True)
     final = {n: acc(v) for n, v in vals.items()}
