@@ -1002,7 +1002,7 @@ class PRISMU(nn.Module):
         return layer
 
     @torch.no_grad()
-    def grow_heads(self, n_new: int, layers=None, init: str = "zero", split_noise: float = 1e-2) -> list:
+    def grow_heads(self, n_new: int, layers=None, init: str = "zero", split_noise: float = 1.0) -> list:
         """Autonomous memory growth: add n_new fast-memory heads to each layer (or to `layers`).
 
         A new head enters E only through its rows of W_v (memory term ½‖W_v x − r‖²_Π2) and leaves only
