@@ -4,6 +4,7 @@
 #   bash kaggle_queue.sh 1   # context 512, seed 1 (PRISM-U + Transformer)
 #   bash kaggle_queue.sh 2   # PRISM-U episodic window 512 (seed 0) + Mamba (param-matched, block 256)
 #   bash kaggle_queue.sh 3   # Mamba rerun (fp32 parallel scan) + window 512 seed 1
+#   bash kaggle_queue.sh 4   # 36M scale-up, context 512 (PRISM-U vs Transformer)
 set -e
 cd "$(dirname "$0")"
 COMMON="--device cuda --n_train 90000000 --n_val 100000 --steps 4000 --time_budget 3000 --amp --out results_lm.json"
@@ -25,5 +26,11 @@ case "$1" in
        --d_model 416 --d 256 --emb 128 --heads 8 --d_head 32 --dec_hidden 384 --mlp 2.6667 --epi 256 --shift_key \
        --solver picard --seed 0
      python kaggle_run.py push prismu-gpu-b512e512s1 exp_lm.py $COMMON $B512 $PRISM --epi 512 --seed 1 ;;
-  *) echo "usage: $0 1|2|3"; exit 1 ;;
+  4) # scale-up ×3.5: 36M params, 6 layers, context 512, same 3,000 s (PRISM-U window 512 vs Transformer full 512)
+     python kaggle_run.py push prismu-gpu-36m exp_lm.py $COMMON $B512 --models prismu --lr 0.002 --d_model 640 \
+       --layers 6 --d 384 --emb 192 --heads 12 --d_head 32 --dec_hidden 576 --K 4 --K_lo 1 --K_hi_prob 0.1 \
+       --mlp 2.6667 --shift_key --solver picard --k_sweep 0,1,2 --epi 512 --seed 0
+     python kaggle_run.py push tf-gpu-36m exp_lm.py $COMMON $B512 --models transformer --lr 0.001 --layers 6 \
+       --heads 8 --d_head 32 --tf_d 704 --seed 0 ;;
+  *) echo "usage: $0 1|2|3|4"; exit 1 ;;
 esac
