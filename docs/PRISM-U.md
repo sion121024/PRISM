@@ -1222,3 +1222,11 @@ vs 고정 평균 0.807 [2 run]). 크기를 사람이 고를 필요가 없다 —
 - K sweep: K=0 2.75 (the descent is load-bearing), K=1 1.398, K=2 1.415.
 - Both 36M models are worse than their 10M counterparts at this budget (undertrained); a longer budget is needed
   to measure the asymptotic gap. Lesson kept: lr must scale ~1/width for PRISM-U (2e-3 at 416 → 1.2e-3 at 640).
+
+**36M seed 1 (lr 1.2e-3)**: Transformer **1.4763** (23,042 steps); PRISM-U **diverged again** at step ~7,000
+(val 1.505 → 2.586 → NaN). So lr alone does not fix it: the cause is the known Picard-sweep blow-up on the
+10% K=4 steps (see d=128 / layer-growth notes), which grows likelier with width.
+Fix, kept in the philosophy ("more thinking never hurts"): `precond="cap"` — keep the learned per-dim α, but
+bound it by the descent-stability limit α ≤ 1.5/L (L = spectral majorizer of the Gauss-Newton Hessian, power
+iteration, CUDA-graph safe). Unlike full precond (α/L, −0.02 bpc at 10M) it is a no-op while the descent is
+stable. Launched 36M seeds 0 and 1 with it (`kaggle_queue.sh 6`).

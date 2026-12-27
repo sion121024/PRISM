@@ -474,9 +474,13 @@ class EnergyLayer(nn.Module):
         self.log_pi3 = nn.Parameter(torch.full((d,), _inv_softplus(0.5)))
         # precond: step = (α/L) ⊙ ∇E with L ≥ λ_max(∇²E) (spectral majorizer), α ∈ (0,1):
         # every descent step provably lowers E (Gauss-Newton part), so more inner steps never hurt
+        # precond="cap": keep the learned α, but never let a step exceed the stability bound
+        # α ≤ c/L (gradient descent on an L-smooth E converges for α < 2/L). Inactive while safe,
+        # so it costs nothing when the descent is already stable; it binds only when E sharpens.
         self.precond = precond
-        if precond:
+        if precond and precond != "cap":
             alpha_init = 0.9
+        if precond:
             # persistent power-iteration vectors (torch spectral_norm style): SVD-free, so the
             # majorizer can live inside a CUDA graph; refined a little on every forward
             for name, n in (("_pv_g", dec_hidden), ("_pv_w1", d), ("_pv_v", d)):
@@ -546,7 +550,9 @@ class EnergyLayer(nn.Module):
         )
         if self.conf:
             P["beta_c"] = F.softplus(self.log_beta_c)
-        if self.precond:
+        if self.precond == "cap":
+            P["alpha"] = torch.minimum(P["alpha"], 1.5 / self._majorizer(P))
+        elif self.precond:
             P["alpha"] = P["alpha"] / self._majorizer(P)
         return P
 
