@@ -93,6 +93,29 @@ class MambaBlock(nn.Module):
 
         return y, h_new
 
+    parallel_scan = True
+
+    def _scan(self, x: torch.Tensor) -> tuple:
+        """Same recurrence as ssm_step, all T at once: Hillis-Steele associative scan over
+        (a, b) pairs with h_t = a_t h_{t-1} + b_t (log2 T elementwise passes). Runs in fp32
+        (autocast off) — the fp16 sequential scan overflowed to NaN on GPU."""
+        with torch.autocast(x.device.type, enabled=False):
+            x = x.float()
+            xz = self.x_proj(x)                                   # [B, T, 2N+1]
+            N = self.d_state
+            Bm, Cm = xz[..., :N], xz[..., N:2 * N]
+            dt = F.softplus(self.dt_proj(xz[..., -1:]))           # [B, T, D]
+            A = -torch.exp(self.A_log.float())                    # [D, N]
+            a = torch.exp(dt.unsqueeze(-1) * A)                   # [B, T, D, N]
+            b = (dt * x).unsqueeze(-1) * Bm.unsqueeze(2)          # [B, T, D, N]
+            T, k = x.shape[1], 1
+            while k < T:
+                b = torch.cat([b[:, :k], a[:, k:] * b[:, :-k] + b[:, k:]], 1)
+                a = torch.cat([a[:, :k], a[:, k:] * a[:, :-k]], 1)
+                k *= 2
+            y = (b * Cm.unsqueeze(2)).sum(-1) + self.D * x
+            return y, b[:, -1]
+
     def forward(self, x_seq: torch.Tensor, h0=None) -> tuple:
         """
         x_seq: [B, T, d_model]
@@ -120,12 +143,14 @@ class MambaBlock(nn.Module):
         else:
             h = h0
 
-        outs = []
-        for t in range(T):
-            y_t, h = self.ssm_step(x[:, t], h)
-            outs.append(y_t)
-
-        y = torch.stack(outs, dim=1)                 # [B, T, d_inner]
+        if self.parallel_scan and h0 is None:
+            y, h = self._scan(x)
+        else:
+            outs = []
+            for t in range(T):
+                y_t, h = self.ssm_step(x[:, t], h)
+                outs.append(y_t)
+            y = torch.stack(outs, dim=1)             # [B, T, d_inner]
         y = y * F.silu(z)                            # gating
 
         out = self.out_proj(y)                       # [B, T, d_model]

@@ -13,6 +13,7 @@ import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torch.utils.checkpoint
 
 from .mamba_lm import MambaBlock
 
@@ -43,7 +44,11 @@ class MambaLM(_LMBase):
     def forward(self, tokens, **_):
         h = self.embed(tokens)
         for b in self.blocks:
-            h, _ = b(h)
+            if self.training and torch.is_grad_enabled():
+                # the parallel scan keeps log2(T) [B,T,D,N] tensors per block: recompute them in backward
+                h = torch.utils.checkpoint.checkpoint(lambda t, b=b: b(t)[0], h, use_reentrant=False)
+            else:
+                h, _ = b(h)
         return {"logits": self.head(self.norm_f(h))}
 
     def state_floats(self):
