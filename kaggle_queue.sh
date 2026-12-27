@@ -32,5 +32,11 @@ case "$1" in
        --mlp 2.6667 --shift_key --solver picard --k_sweep 0,1,2 --epi 512 --seed 0
      python kaggle_run.py push tf-gpu-36m exp_lm.py $COMMON $B512 --models transformer --lr 0.001 --layers 6 \
        --heads 8 --d_head 32 --tf_d 704 --seed 0 ;;
-  *) echo "usage: $0 1|2|3|4"; exit 1 ;;
+  5) # 36M seed 1 (reproducibility of the -4.7% gap)
+     python kaggle_run.py push prismu-gpu-36m-s1 exp_lm.py $COMMON $B512 --models prismu --lr 0.0012 --d_model 640 \
+       --layers 6 --d 384 --emb 192 --heads 12 --d_head 32 --dec_hidden 576 --K 4 --K_lo 1 --K_hi_prob 0.1 \
+       --mlp 2.6667 --shift_key --solver picard --k_sweep 0,1,2 --epi 512 --seed 1
+     python kaggle_run.py push tf-gpu-36m-s1 exp_lm.py $COMMON $B512 --models transformer --lr 0.001 --layers 6 \
+       --heads 8 --d_head 32 --tf_d 704 --seed 1 ;;
+  *) echo "usage: $0 1|2|3|4|5"; exit 1 ;;
 esac
