@@ -1272,3 +1272,8 @@ the same models as the 36M runs above. PRISM-U carries a fixed state (x, S, the 
   quality holds at those lengths is a separate question; the long-context generalisation measured earlier was at 10M.
 - The small-config table (`results_inference_cost.json`) was re-measured with the current code: PRISM-U is 2.37
   MFLOP/token there (was 2.23), with the same crossover shape.
+
+**Long-context preview (CPU, context 1,024 × B2, 800 steps, ~0.59M params, seed 0):** PRISM-U epi 512 + cap
+**2.564** bpc (K=1) vs Transformer full 1,024 **3.102**, similar wall time (1,908 s vs 1,782 s). Only a preview: both
+models are far from converged, and Transformers are known to start slower. Whether the old long-context loss
+(1.673 vs 1.482 at 4,096, before the episodic window and cap) is reversed is decided by `kaggle_queue.sh 9`.
