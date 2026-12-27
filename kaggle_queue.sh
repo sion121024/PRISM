@@ -9,6 +9,7 @@
 #   bash kaggle_queue.sh 9   # training context 4,096 (10M, PRISM-U vs Transformer)
 #   bash kaggle_queue.sh 10  # GPU profile of the 36M step (throughput gap)
 #   bash kaggle_queue.sh 11  # 36M 4h PRISM-U rerun with the divergence guard
+#   bash kaggle_queue.sh 12  # fp16 hypothesis test: divergent config with fp32 inner descent
 set -e
 cd "$(dirname "$0")"
 COMMON="--device cuda --n_train 90000000 --n_val 100000 --steps 4000 --time_budget 3000 --amp --out results_lm.json"
@@ -58,6 +59,12 @@ case "$1" in
        --lr 0.0012 --d_model 640 --layers 6 --d 384 --emb 192 --heads 12 --d_head 32 --dec_hidden 576 --K 4 --K_lo 1 \
        --K_hi_prob 0.1 --mlp 2.6667 --shift_key --solver picard --k_sweep 0,1,2 --epi 512 \
        --layer_kw '{"precond": "cap"}' --guard 500 --seed 0 ;;
+  12) # fp16 hypothesis: the original divergent 36M config (lr 2e-3, no precond, NaN at ~3K steps) with only the
+     # inner descent moved to fp32. No guard, so a divergence shows. If it trains, fp16 in the descent was the cause.
+     python kaggle_run.py push prismu-gpu-36m-lr2-fp32 exp_lm.py $COMMON $B512 --models prismu --lr 0.002 --d_model 640 \
+       --layers 6 --d 384 --emb 192 --heads 12 --d_head 32 --dec_hidden 576 --K 4 --K_lo 1 --K_hi_prob 0.1 \
+       --mlp 2.6667 --shift_key --solver picard --k_sweep 0,1,2 --epi 512 --layer_kw '{"fp32_descent": true}' \
+       --guard 0 --seed 0 ;;
   10) # where the 36M PRISM-U step time goes (vs Transformer): ablations + eager CUDA profile, batch 8 × 512
      python kaggle_run.py push prof-gpu-36m prof_short.py --device cuda --size 36m --B 8 --T 512 ;;
   7) # 36M, 4× budget (14,400 s): does the gap hold once both are less undertrained?

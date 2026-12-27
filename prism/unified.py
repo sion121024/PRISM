@@ -406,8 +406,9 @@ class EnergyLayer(nn.Module):
                  solver: str = "seq", mlp_mult: float = 0.0, epi_window: int = 0,
                  direct_read: bool = False, shift_key: bool = False, precond: bool = False,
                  delta_read: bool = False, conf_beta: float = 0.0, conf_vocab: int = 256,
-                 state_query: bool = False):
+                 state_query: bool = False, fp32_descent: bool = False):
         super().__init__()
+        self.fp32_descent = fp32_descent
         assert write in ("learned", "frozen", "none")
         self.d, self.emb, self.H, self.dh = d, emb, heads, d_head
         self.lam, self.write, self.momentum = lam, write, momentum
@@ -861,6 +862,11 @@ class EnergyLayer(nn.Module):
 
     def _sweep(self, X, x0, A, BU, Uf, R, P, scan, Bsz, T, g=None, mask=None):
         """One parallel descent sweep on E for all t, then re-solve x_t = μ_t + δ_t by the scan."""
+        if getattr(self, "fp32_descent", False) and torch.is_autocast_enabled(X.device.type):
+            # the inner clock in fp32 under fp16 autocast: E's descent must not overflow (T4 has no bf16)
+            f = lambda t: t.float() if torch.is_tensor(t) else t
+            with torch.autocast(X.device.type, enabled=False):
+                return self._sweep(f(X), f(x0), f(A), f(BU), f(Uf), f(R), P, scan, Bsz, T, g=f(g), mask=f(mask))
         Xprev = torch.cat([x0.unsqueeze(1), X[:, :-1]], 1)
         MU = A * Xprev + BU
         if g is None:
