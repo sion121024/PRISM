@@ -1282,10 +1282,12 @@ models are far from converged, and Transformers are known to start slower. Wheth
 
 | | steps reached | val bpc |
 |---|---|---|
-| **PRISM-U epi 512 + cap** (0.58M) | 9,295 | **2.003 (K=1)** / 2.053 (K=4) |
-| Transformer full 1,024 (0.59M) | 21,587 | 2.129 |
+| | steps (s0 / s1) | val bpc seed 0 | seed 1 | mean |
+|---|---|---|---|---|
+| **PRISM-U epi 512 + cap** (0.58M, K=1) | 9,295 / 8,873 | **2.003** | **2.058** | **2.030** |
+| Transformer full 1,024 (0.59M) | 21,587 / 23,924 | 2.129 | 2.136 | 2.132 |
 
-- **PRISM-U wins at equal wall time by 0.126 bpc (−5.9%)** with 2.3× fewer steps. The Transformer plateaus around
+- **PRISM-U wins at equal wall time in both seeds, by 0.102 bpc on the mean (−4.8%)**, with ~2.5× fewer steps. The Transformer plateaus around
   2.13–2.20 from step ~10K on; PRISM-U is still falling.
 - Correction: an earlier run of this comparison (6,000 s, both processes side by side) showed the Transformer ahead
   (2.146 vs 2.232). That run was invalid: two multi-threaded processes on 4 cores oversubscribed the CPU, and
