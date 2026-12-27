@@ -1244,3 +1244,11 @@ stable. Launched 36M seeds 0 and 1 with it (`kaggle_queue.sh 6`).
 - Gap vs Transformer by scale (seed-mean, K=1): 10M −2.7% → 36M −5.2%. PRISM-U uses about half the optimizer steps.
 - K sweep stays the same shape: K=0 ≈ 2.8 (the descent is load-bearing), K=1 best, K=2 +0.02.
 - `precond="cap"` becomes the default recommendation for scale-up runs.
+
+**Why PRISM-U takes ~half the steps of the Transformer at 36M (FLOP count, `torch.utils.flop_counter`, T=512):**
+PRISM-U trains at **287 MFLOP/token at K=1** and 391 at K=4, so ~297 averaged over the K mix (10% K=4). The 36M
+Transformer needs ≈ 6N + attention ≈ 240 MFLOP/token. The FLOP gap is only ~1.25×, but the measured step-time gap
+is ~2× (12.1K vs 24.5K steps in 3,000 s). Most of the throughput deficit is therefore kernel efficiency (many small ops,
+fp32 islands for the delta rule, episodic retrieval and scans on a T4 without bf16), not arithmetic. That is an
+engineering target, not a property of the algorithm: closing it would put PRISM-U's 5.2% quality lead on equal steps
+*and* equal time.
