@@ -5,6 +5,8 @@
 #   bash kaggle_queue.sh 2   # PRISM-U episodic window 512 (seed 0) + Mamba (param-matched, block 256)
 #   bash kaggle_queue.sh 3   # Mamba rerun (fp32 parallel scan) + window 512 seed 1
 #   bash kaggle_queue.sh 4   # 36M scale-up, context 512 (PRISM-U vs Transformer)
+#   bash kaggle_queue.sh 8   # Mamba-2 36M baseline (2 seeds)
+#   bash kaggle_queue.sh 9   # training context 4,096 (10M, PRISM-U vs Transformer)
 set -e
 cd "$(dirname "$0")"
 COMMON="--device cuda --n_train 90000000 --n_val 100000 --steps 4000 --time_budget 3000 --amp --out results_lm.json"
@@ -44,6 +46,11 @@ case "$1" in
        --layers 6 --d 384 --emb 192 --heads 12 --d_head 32 --dec_hidden 576 --K 4 --K_lo 1 --K_hi_prob 0.1 \
        --mlp 2.6667 --shift_key --solver picard --k_sweep 0,1,2 --epi 512 --layer_kw '{"precond": "cap"}' --seed $sd
      done ;;
+  9) # long context, trained at 4,096 (the open weakness: old 1.75M run lost 1.673 vs 1.482). 10M, same tokens/batch
+     # (4096 × 1), PRISM-U window 512 + cap vs Transformer full 4,096 attention.
+     B4K="--block 4096 --batch_size 1 --eval_bs 1"
+     python kaggle_run.py push prismu-gpu-ctx4k exp_lm.py $COMMON $B4K $PRISM --epi 512 --layer_kw '{"precond": "cap"}' --seed 0
+     python kaggle_run.py push tf-gpu-ctx4k exp_lm.py $COMMON $B4K $TF --seed 0 ;;
   7) # 36M, 4× budget (14,400 s): does the gap hold once both are less undertrained?
      L="--device cuda --n_train 90000000 --n_val 100000 --steps 4000 --time_budget 14400 --amp --out results_lm.json"
      python kaggle_run.py push prismu-gpu-36m-cap-4h exp_lm.py $L $B512 --models prismu --lr 0.0012 --d_model 640 \
