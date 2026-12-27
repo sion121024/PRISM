@@ -1230,3 +1230,17 @@ Fix, kept in the philosophy ("more thinking never hurts"): `precond="cap"` — k
 bound it by the descent-stability limit α ≤ 1.5/L (L = spectral majorizer of the Gauss-Newton Hessian, power
 iteration, CUDA-graph safe). Unlike full precond (α/L, −0.02 bpc at 10M) it is a no-op while the descent is
 stable. Launched 36M seeds 0 and 1 with it (`kaggle_queue.sh 6`).
+
+**`precond="cap"` result (36M, lr 1.2e-3, 3,000 s T4)** — both seeds finish, no divergence:
+
+| Model | seed 0 | seed 1 | mean |
+|---|---|---|---|
+| Transformer full 512 | 1.4674 | 1.4763 | 1.4719 |
+| PRISM-U (no cap) | 1.3979 | NaN | — |
+| **PRISM-U + cap** (K=1) | **1.4017** | **1.3891** | **1.3954 (−5.2%)** |
+
+- The cap removes the divergence (seed 1: NaN → 1.3891) and costs ~nothing where training was already stable
+  (seed 0: 1.3979 → 1.4017, +0.004, within seed noise). Full precond cost 0.02 at 10M; the cap is the right form.
+- Gap vs Transformer by scale (seed-mean, K=1): 10M −2.7% → 36M −5.2%. PRISM-U uses about half the optimizer steps.
+- K sweep stays the same shape: K=0 ≈ 2.8 (the descent is load-bearing), K=1 best, K=2 +0.02.
+- `precond="cap"` becomes the default recommendation for scale-up runs.
