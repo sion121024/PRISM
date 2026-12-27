@@ -1313,3 +1313,7 @@ models are far from converged, and Transformers are known to start slower. Wheth
      previous value when an update is non-finite, so one bad forward can't poison every later step.
 - Steps in 4h: PRISM-U 68K vs Transformer 109K (1.6×), but the PRISM-U count includes NaN steps, so it is not a clean
   throughput number.
+- CPU repro attempt (fp32, 0.6M, context 256, **lr 1.2e-2 = 10× the 36M lr**, 1,200 s, 15.9K steps, K mix as on GPU):
+  no divergence at all, val 1.964 and still falling. So the GPU divergence is not a property of the energy descent at
+  high lr in exact arithmetic. Leading suspects: fp16 autocast on the T4 (no bf16) inside the inner descent, and/or
+  width (640). The guarded GPU rerun (`kaggle_queue.sh 11`) logs which tensors break first and the per-layer α/L.
