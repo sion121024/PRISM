@@ -14,10 +14,16 @@ p = argparse.ArgumentParser()
 p.add_argument("--device", default="cuda")
 p.add_argument("--B", type=int, default=32)
 p.add_argument("--T", type=int, default=512)
+p.add_argument("--size", default="small", choices=["small", "36m"])
 cfg = p.parse_args()
 dev = torch.device(cfg.device)
 base = dict(d=256, emb=128, heads=4, d_head=32, dec_hidden=256, solver="picard", write_at="obs",
             mlp_mult=2.6667, epi_window=128, shift_key=True)
+D_MODEL, LAYERS, TF_HEADS = 256, 3, 4
+if cfg.size == "36m":   # the 36M run config (kaggle_queue.sh 6/7), batch 8 × 512
+    base = dict(d=384, emb=192, heads=12, d_head=32, dec_hidden=576, solver="picard", write_at="obs",
+                mlp_mult=2.6667, epi_window=512, shift_key=True, precond="cap")
+    D_MODEL, LAYERS, TF_HEADS = 640, 6, 8
 
 
 def step_ms(model, n=20):
@@ -40,7 +46,7 @@ def step_ms(model, n=20):
 
 
 def P(**kw):
-    return lambda: PRISMU(256, 256, 3, **{**dict(K=2, K_train=(1, 2)), **base, **kw})
+    return lambda: PRISMU(256, D_MODEL, LAYERS, **{**dict(K=2, K_train=(1, 2)), **base, **kw})
 
 
 def run(name, mk, setup=lambda: None):
@@ -53,8 +59,8 @@ def run(name, mk, setup=lambda: None):
 
 
 target = P()().num_params()
-tf_d = min(range(32, 1025, 8), key=lambda d: abs(TransformerLM(256, d, 3, heads=4).num_params() - target))
-run("transformer", lambda: TransformerLM(256, tf_d, 3, heads=4))
+tf_d = min(range(32, 1025, 8 * TF_HEADS // 4), key=lambda d: abs(TransformerLM(256, d, LAYERS, heads=TF_HEADS).num_params() - target))
+run("transformer", lambda: TransformerLM(256, tf_d, LAYERS, heads=TF_HEADS))
 run("prismu full (K 1-2)", P())
 run("prismu K=1 fixed", P(K=1, K_train=(1, 1)))
 run("prismu K=2 fixed", P(K=2, K_train=(2, 2)))

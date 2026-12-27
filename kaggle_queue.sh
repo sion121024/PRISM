@@ -7,6 +7,7 @@
 #   bash kaggle_queue.sh 4   # 36M scale-up, context 512 (PRISM-U vs Transformer)
 #   bash kaggle_queue.sh 8   # Mamba-2 36M baseline (2 seeds)
 #   bash kaggle_queue.sh 9   # training context 4,096 (10M, PRISM-U vs Transformer)
+#   bash kaggle_queue.sh 10  # GPU profile of the 36M step (throughput gap)
 set -e
 cd "$(dirname "$0")"
 COMMON="--device cuda --n_train 90000000 --n_val 100000 --steps 4000 --time_budget 3000 --amp --out results_lm.json"
@@ -51,6 +52,8 @@ case "$1" in
      B4K="--block 4096 --batch_size 1 --eval_bs 1"
      python kaggle_run.py push prismu-gpu-ctx4k exp_lm.py $COMMON $B4K $PRISM --epi 512 --layer_kw '{"precond": "cap"}' --seed 0
      python kaggle_run.py push tf-gpu-ctx4k exp_lm.py $COMMON $B4K $TF --seed 0 ;;
+  10) # where the 36M PRISM-U step time goes (vs Transformer): ablations + eager CUDA profile, batch 8 × 512
+     python kaggle_run.py push prof-gpu-36m prof_short.py --device cuda --size 36m --B 8 --T 512 ;;
   7) # 36M, 4× budget (14,400 s): does the gap hold once both are less undertrained?
      L="--device cuda --n_train 90000000 --n_val 100000 --steps 4000 --time_budget 14400 --amp --out results_lm.json"
      python kaggle_run.py push prismu-gpu-36m-cap-4h exp_lm.py $L $B512 --models prismu --lr 0.0012 --d_model 640 \
