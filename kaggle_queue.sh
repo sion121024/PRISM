@@ -44,5 +44,12 @@ case "$1" in
        --layers 6 --d 384 --emb 192 --heads 12 --d_head 32 --dec_hidden 576 --K 4 --K_lo 1 --K_hi_prob 0.1 \
        --mlp 2.6667 --shift_key --solver picard --k_sweep 0,1,2 --epi 512 --layer_kw '{"precond": "cap"}' --seed $sd
      done ;;
-  *) echo "usage: $0 1|2|3|4|5|6"; exit 1 ;;
+  7) # 36M, 4× budget (14,400 s): does the gap hold once both are less undertrained?
+     L="--device cuda --n_train 90000000 --n_val 100000 --steps 4000 --time_budget 14400 --amp --out results_lm.json"
+     python kaggle_run.py push prismu-gpu-36m-cap-4h exp_lm.py $L $B512 --models prismu --lr 0.0012 --d_model 640 \
+       --layers 6 --d 384 --emb 192 --heads 12 --d_head 32 --dec_hidden 576 --K 4 --K_lo 1 --K_hi_prob 0.1 \
+       --mlp 2.6667 --shift_key --solver picard --k_sweep 0,1,2 --epi 512 --layer_kw '{"precond": "cap"}' --seed 0
+     python kaggle_run.py push tf-gpu-36m-4h exp_lm.py $L $B512 --models transformer --lr 0.001 --layers 6 \
+       --heads 8 --d_head 32 --tf_d 704 --seed 0 ;;
+  *) echo "usage: $0 1|2|3|4|5|6|7"; exit 1 ;;
 esac
