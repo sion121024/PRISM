@@ -1277,3 +1277,17 @@ the same models as the 36M runs above. PRISM-U carries a fixed state (x, S, the 
 **2.564** bpc (K=1) vs Transformer full 1,024 **3.102**, similar wall time (1,908 s vs 1,782 s). Only a preview: both
 models are far from converged, and Transformers are known to start slower. Whether the old long-context loss
 (1.673 vs 1.482 at 4,096, before the episodic window and cap) is reversed is decided by `kaggle_queue.sh 9`.
+
+**Long-context preview, longer (CPU, context 1,024, same models, 6,000 s time budget each, run side by side):**
+
+| | steps reached | val bpc |
+|---|---|---|
+| PRISM-U epi 512 + cap | ~1,900 | 2.278 (K=4) / **2.232 (K=1)** |
+| Transformer full 1,024 | ~6,300 | **2.146** |
+
+- At equal steps PRISM-U is ahead (≈1,900–2,150 steps: PRISM-U 2.324 vs Transformer 2.580). At equal wall time the
+  Transformer wins by 0.086, because on CPU it takes ~3× more steps. The 800-step lead above was a per-step lead.
+- So the long-context weakness is now mostly a throughput problem, not a quality problem per update — the same
+  diagnosis as at 36M (FLOP gap 1.25×, step-time gap 2×). Kernel fusion of the inner E descent is the lever.
+- Honest note: the last logged step index of the PRISM-U run (5,957) is inconsistent with its trajectory (1,912 at
+  6,045 s); the bpc values are unaffected. GPU result (`kaggle_queue.sh 9`) still decides.
