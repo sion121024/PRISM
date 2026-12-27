@@ -1210,3 +1210,15 @@ vs 고정 평균 0.807 [2 run]). 크기를 사람이 고를 필요가 없다 —
   compute-bound, so this scale is undertrained for both families.
 - PRISM-U diverged at peak lr: the 10M lr 2e-3 does not transfer to width 640. Relaunched with lr 1.2e-3
   (≈ 2e-3 × 416/640, width-scaled) as `prismu-gpu-36m-lr12`.
+
+**Relaunch at lr 1.2e-3 (`prismu-gpu-36m-lr12`)**: stable, no divergence.
+
+| Model (36M, ctx 512, 3,000 s T4) | params | steps | val bpc (K=1) |
+|---|---|---|---|
+| Transformer full 512 | 35.88M | 24,549 | 1.4674 |
+| PRISM-U epi 512 | 36.36M | 12,145 | **1.3979** (−4.7%) |
+
+- PRISM-U wins with half the optimizer steps. The gap grows with scale: −2.7% at 10M → −4.7% at 36M.
+- K sweep: K=0 2.75 (the descent is load-bearing), K=1 1.398, K=2 1.415.
+- Both 36M models are worse than their 10M counterparts at this budget (undertrained); a longer budget is needed
+  to measure the asymptotic gap. Lesson kept: lr must scale ~1/width for PRISM-U (2e-3 at 416 → 1.2e-3 at 640).
