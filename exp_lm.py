@@ -288,7 +288,18 @@ def main():
                     if healthy and bad == 0:
                         snap = ({k: v.detach().clone() for k, v in model.state_dict().items()},
                                 copy.deepcopy(opt.state_dict()))
-                    elif not healthy and snap is not None:
+                    if not healthy:     # root-cause data: which tensors broke, and the inner-step sizes
+                        badt = [k for k, v in model.state_dict().items()
+                                if v.is_floating_point() and not torch.isfinite(v).all()]
+                        print(f"  guard: step {step} bad_losses={bad} non-finite tensors={badt[:8]}"
+                              f"{' ...' if len(badt) > 8 else ''}", flush=True)
+                        for i, l in enumerate(getattr(model, "layers", [])):
+                            if hasattr(l, "_params") and getattr(l, "precond", False):
+                                with torch.no_grad():
+                                    P = l._params()
+                                    print(f"    layer {i}: alpha mean {P['alpha'].float().mean().item():.4g}"
+                                          f" L {l._majorizer(P).item():.4g}", flush=True)
+                    if not healthy and snap is not None:
                         with torch.no_grad():
                             for k, v in model.state_dict().items():
                                 v.copy_(snap[0][k])
