@@ -51,5 +51,10 @@ case "$1" in
        --mlp 2.6667 --shift_key --solver picard --k_sweep 0,1,2 --epi 512 --layer_kw '{"precond": "cap"}' --seed 0
      python kaggle_run.py push tf-gpu-36m-4h exp_lm.py $L $B512 --models transformer --lr 0.001 --layers 6 \
        --heads 8 --d_head 32 --tf_d 704 --seed 0 ;;
-  *) echo "usage: $0 1|2|3|4|5|6|7"; exit 1 ;;
+  8) # GPU SSM baseline, done right: Mamba-2 (SSD) via fla fused kernel, 36M (d 704 × 12 layers = 37.2M), 3,000 s
+     for sd in 0 1; do
+     python kaggle_run.py push mamba2-gpu-36m-s$sd exp_lm.py $COMMON $B512 --models mamba2 --lr 0.002 \
+       --m2_d 704 --m2_layers 12 --m2_state 64 --seed $sd
+     done ;;
+  *) echo "usage: $0 1|2|3|4|5|6|7|8"; exit 1 ;;
 esac

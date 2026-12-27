@@ -13,7 +13,7 @@ import torch
 import torch.nn.functional as F
 
 from prism.unified import PRISMU
-from baselines.seq_models import MambaLM, GatedDeltaLM, TransformerLM
+from baselines.seq_models import MambaLM, GatedDeltaLM, TransformerLM, Mamba2LM
 from prism.train_utils import GraphedTrainer
 from stage20_gpu_scaleup import load_enwik8_split
 
@@ -35,6 +35,8 @@ def build(name, cfg):
     if name == "prismu_frozen":
         return PRISMU(V, cfg.d_model, cfg.layers, K=cfg.K, K_train=(1, cfg.K),
                       write="frozen", **common)
+    if name == "mamba2":     # Mamba-2 (SSD), fla fused kernel on GPU
+        return Mamba2LM(V, cfg.m2_d, cfg.m2_layers or cfg.layers, d_state=cfg.m2_state)
     if name == "gdn":
         return GatedDeltaLM(V, cfg.gdn_d, cfg.layers, cfg.heads, cfg.d_head)
     if name == "gdn_mlp":     # standard Gated DeltaNet block: mixer with H·dh = d_model + SwiGLU
@@ -128,6 +130,9 @@ def main():
     p.add_argument("--init", default="", help="load model weights only (fine-tune: fresh optimizer/schedule)")
     p.add_argument("--amp", action="store_true", help="fp16 autocast + GradScaler (CUDA)")
     p.add_argument("--gdn_d", type=int, default=0)
+    p.add_argument("--m2_d", type=int, default=256)
+    p.add_argument("--m2_layers", type=int, default=0)
+    p.add_argument("--m2_state", type=int, default=64)
     p.add_argument("--gdnm_d", type=int, default=0)
     p.add_argument("--mamba_d", type=int, default=0)
     p.add_argument("--tf_d", type=int, default=0)

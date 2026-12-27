@@ -192,3 +192,83 @@ class TransformerLM(_LMBase):
 
     def state_floats(self):
         return f"{self._state}/token"
+
+
+# ---------------------------------------------------------------------- #
+# Mamba-2 (SSD) — scalar-decay selective SSM, fused through fla on GPU    #
+# ---------------------------------------------------------------------- #
+
+try:
+    from fla.ops.simple_gla import chunk_simple_gla as _fla_sgla
+    _HAVE_SGLA = True
+except Exception:
+    _HAVE_SGLA = False
+
+
+def ssd_reference(C, Bm, V, g):
+    """Mamba-2 SSD in its exact quadratic (masked) form. C,Bm [B,T,H,N], V [B,T,H,P], g [B,T,H] = dt·A ≤ 0.
+    y_t = Σ_{s≤t} exp(Σ_{s<r≤t} g_r) (C_t·B_s) v_s  ==  h_t = exp(g_t) h_{t-1} + v_t B_tᵀ,  y_t = h_t C_t."""
+    G = g.float().cumsum(1).transpose(1, 2)                                  # [B,H,T]
+    diff = G.unsqueeze(-1) - G.unsqueeze(-2)                                 # G_t − G_s
+    T = g.shape[1]
+    mask = torch.ones(T, T, dtype=torch.bool, device=g.device).tril()
+    L = torch.where(mask, diff, torch.full_like(diff, -float("inf"))).exp()
+    S = torch.einsum("bthn,bshn->bhts", C.float(), Bm.float()) * L
+    return torch.einsum("bhts,bshp->bthp", S, V.float())
+
+
+class Mamba2Layer(nn.Module):
+    """Mamba-2 block (Dao & Gu 2024): in_proj → (z, x, B, C, dt), causal depthwise conv on (x,B,C), SSD with
+    per-head scalar decay A, skip D, gated RMSNorm, out_proj. ngroups=1 (B, C shared across heads)."""
+
+    def __init__(self, d_model, d_state=64, headdim=64, expand=2, d_conv=4):
+        super().__init__()
+        self.di, self.N, self.P = expand * d_model, d_state, headdim
+        self.H = self.di // headdim
+        self.norm = nn.LayerNorm(d_model)
+        self.in_proj = nn.Linear(d_model, 2 * self.di + 2 * d_state + self.H, bias=False)
+        cdim = self.di + 2 * d_state
+        self.conv = nn.Conv1d(cdim, cdim, d_conv, padding=d_conv - 1, groups=cdim)
+        dt = torch.exp(torch.rand(self.H) * (math.log(0.1) - math.log(1e-3)) + math.log(1e-3))
+        self.dt_bias = nn.Parameter(dt + torch.log(-torch.expm1(-dt)))        # softplus⁻¹(dt)
+        self.A_log = nn.Parameter(torch.log(torch.empty(self.H).uniform_(1, 16)))
+        self.D = nn.Parameter(torch.ones(self.H))
+        self.out_proj = nn.Linear(self.di, d_model, bias=False)
+        nn.init.normal_(self.out_proj.weight, std=0.02 / math.sqrt(2))
+
+    def forward(self, h):
+        Bsz, T, _ = h.shape
+        z, xbc, dt = self.in_proj(self.norm(h)).split([self.di, self.di + 2 * self.N, self.H], -1)
+        xbc = F.silu(self.conv(xbc.transpose(1, 2))[:, :, :T].transpose(1, 2))
+        x, Bm, C = xbc.split([self.di, self.N, self.N], -1)
+        dt = F.softplus(dt.float() + self.dt_bias)                             # [B,T,H]
+        g = -torch.exp(self.A_log.float()) * dt                                 # log decay ≤ 0
+        x = x.view(Bsz, T, self.H, self.P)
+        V = x.float() * dt.unsqueeze(-1)
+        Bh = Bm.float().unsqueeze(2).expand(Bsz, T, self.H, self.N)
+        Ch = C.float().unsqueeze(2).expand(Bsz, T, self.H, self.N)
+        if h.is_cuda and _HAVE_SGLA:
+            with torch.autocast("cuda", enabled=False):
+                y, _ = _fla_sgla(Ch.contiguous(), Bh.contiguous(), V.contiguous(), g.contiguous(), scale=1.0)
+        else:
+            y = ssd_reference(Ch, Bh, V, g)
+        y = y + self.D.view(1, 1, -1, 1) * x.float()
+        y = y.reshape(Bsz, T, self.di).to(h.dtype)
+        y = F.rms_norm(y * F.silu(z), (self.di,))
+        return h + self.out_proj(y)
+
+
+class Mamba2LM(_LMBase):
+    def __init__(self, vocab_size, d_model=256, n_layers=4, d_state=64, headdim=64, expand=2):
+        super().__init__(vocab_size, d_model)
+        self.layers = nn.ModuleList([Mamba2Layer(d_model, d_state, headdim, expand) for _ in range(n_layers)])
+        self._state = n_layers * (expand * d_model) * d_state
+
+    def forward(self, tokens, **_):
+        h = self.embed(tokens)
+        for l in self.layers:
+            h = l(h)
+        return {"logits": self.head(self.norm_f(h))}
+
+    def state_floats(self):
+        return self._state
