@@ -1278,16 +1278,18 @@ the same models as the 36M runs above. PRISM-U carries a fixed state (x, S, the 
 models are far from converged, and Transformers are known to start slower. Whether the old long-context loss
 (1.673 vs 1.482 at 4,096, before the episodic window and cap) is reversed is decided by `kaggle_queue.sh 9`.
 
-**Long-context preview, longer (CPU, context 1,024, same models, 6,000 s time budget each, run side by side):**
+**Long-context, equal wall time (CPU, context 1,024 × B2, 1,200 s each, run one after the other, seed 0):**
 
 | | steps reached | val bpc |
 |---|---|---|
-| PRISM-U epi 512 + cap | ~1,900 | 2.278 (K=4) / **2.232 (K=1)** |
-| Transformer full 1,024 | ~6,300 | **2.146** |
+| **PRISM-U epi 512 + cap** (0.58M) | 9,295 | **2.003 (K=1)** / 2.053 (K=4) |
+| Transformer full 1,024 (0.59M) | 21,587 | 2.129 |
 
-- At equal steps PRISM-U is ahead (≈1,900–2,150 steps: PRISM-U 2.324 vs Transformer 2.580). At equal wall time the
-  Transformer wins by 0.086, because on CPU it takes ~3× more steps. The 800-step lead above was a per-step lead.
-- So the long-context weakness is now mostly a throughput problem, not a quality problem per update — the same
-  diagnosis as at 36M (FLOP gap 1.25×, step-time gap 2×). Kernel fusion of the inner E descent is the lever.
-- Honest note: the last logged step index of the PRISM-U run (5,957) is inconsistent with its trajectory (1,912 at
-  6,045 s); the bpc values are unaffected. GPU result (`kaggle_queue.sh 9`) still decides.
+- **PRISM-U wins at equal wall time by 0.126 bpc (−5.9%)** with 2.3× fewer steps. The Transformer plateaus around
+  2.13–2.20 from step ~10K on; PRISM-U is still falling.
+- Correction: an earlier run of this comparison (6,000 s, both processes side by side) showed the Transformer ahead
+  (2.146 vs 2.232). That run was invalid: two multi-threaded processes on 4 cores oversubscribed the CPU, and
+  PRISM-U's many small ops slowed ~20× (0.12 s/step alone vs ~3 s/step there) while the Transformer slowed far less.
+  Runs on a shared CPU must be sequential.
+- The old long-context loss (1.673 vs 1.482 at 4,096, before the episodic window and cap) is not reproduced at
+  1,024 on CPU. `kaggle_queue.sh 9` checks 4,096 on GPU at 10M.
