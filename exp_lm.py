@@ -8,7 +8,7 @@ wall-clock and, for PRISM-U, an inference K sweep and adaptive halting stats.
   python exp_lm.py --device cuda --steps 4000
 """
 
-import argparse, gc, json, math, os, time
+import argparse, copy, gc, json, math, os, time
 import torch
 import torch.nn.functional as F
 
@@ -144,6 +144,9 @@ def main():
     p.add_argument("--resume", default="", help="checkpoint prefix: save at every eval, resume if present "
                    "(survives container restarts)")
     p.add_argument("--no_graph", action="store_true")
+    p.add_argument("--guard", type=int, default=500,
+                   help="snapshot every N steps; restore + halve lr on divergence (0 = off)")
+    p.add_argument("--inject_nan", type=int, default=0, help="debug: corrupt one weight at this step")
     p.add_argument("--compile", action="store_true",
                    help="torch.compile the training forward (all models alike; CPU inductor fuses elementwise ops)")
     p.add_argument("--smoke", action="store_true")
@@ -208,6 +211,9 @@ def main():
         print(f"\n== {name}: params={model.num_params():,} state={st}", flush=True)
         t0, curve = time.time(), []
         budget, t_train, next_eval = cfg.time_budget, 0.0, 0.1
+        # divergence guard: keep an in-memory snapshot of the last healthy state; on a run of non-finite
+        # losses or non-finite weights/buffers, restore it and halve the lr (in-place: CUDA graphs stay valid)
+        lr_mult, bad, snap, n_restore = 1.0, 0, None, 0
         start, ck = 1, (f"{cfg.resume}_{name}.ckpt" if cfg.resume else "")
         if cfg.init and not (ck and os.path.exists(ck)):
             c = torch.load(cfg.init, map_location=device, weights_only=False)
@@ -229,7 +235,7 @@ def main():
                     c = (frac - 0.05) / 0.95
                     lr = cfg.lr / 25e4 + (cfg.lr - cfg.lr / 25e4) * 0.5 * (1 + math.cos(math.pi * c))
                 for g in opt.param_groups:
-                    g["lr"] = lr
+                    g["lr"] = lr * lr_mult
             ts = time.time()
             model.train()
             b = batches(train, cfg.batch_size, cfg.block, gen).to(device)
@@ -271,6 +277,25 @@ def main():
             if device.type == "cuda":
                 torch.cuda.synchronize()
             t_train += time.time() - ts
+            if cfg.inject_nan and step == cfg.inject_nan:
+                with torch.no_grad():
+                    next(model.parameters()).fill_(float("nan"))
+            if cfg.guard:
+                bad = 0 if torch.isfinite(loss.detach()) else bad + 1
+                if step % cfg.guard == 0 or bad >= 20:
+                    healthy = bad < 20 and all(torch.isfinite(t).all() for t in model.state_dict().values()
+                                               if t.is_floating_point())
+                    if healthy and bad == 0:
+                        snap = ({k: v.detach().clone() for k, v in model.state_dict().items()},
+                                copy.deepcopy(opt.state_dict()))
+                    elif not healthy and snap is not None:
+                        with torch.no_grad():
+                            for k, v in model.state_dict().items():
+                                v.copy_(snap[0][k])
+                        opt.load_state_dict(snap[1])
+                        lr_mult *= 0.5; bad = 0; n_restore += 1
+                        print(f"  guard: non-finite at step {step} -> restored last snapshot, lr x{lr_mult:g}",
+                              flush=True)
             done = budget > 0 and t_train >= budget
             if (budget <= 0 and (step % max(1, cfg.steps // 10) == 0 or step == cfg.steps)) or \
                (budget > 0 and (t_train >= next_eval * budget or done)):
@@ -290,7 +315,7 @@ def main():
                 break
         run = {"model": name, "params": model.num_params(), "state_floats": st,
                "val_bpc": curve[-1][1], "curve": curve, "train_sec": round(time.time() - t0, 1),
-               "train_only_sec": round(t_train, 1), "steps_done": step}
+               "train_only_sec": round(t_train, 1), "steps_done": step, "guard_restores": n_restore}
         if name in ("prismu", "prismu_frozen", "prismu_selfwrite"):
             run["k_sweep"] = {k: round(eval_bpc(model, val, cfg, device, K=int(k))[0], 4)
                               for k in cfg.k_sweep.split(",")}

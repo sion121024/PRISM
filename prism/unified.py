@@ -93,7 +93,7 @@ def _sym_norm(G, v, iters: int = 2):
         u = v.float()
         for _ in range(iters):
             u = F.normalize(G @ u, dim=0, eps=1e-12)
-        v.copy_(u)
+        v.copy_(torch.where(torch.isfinite(u).all(), u, v))   # never let one bad step poison the state
     return u @ (G @ u)
 
 
@@ -103,7 +103,7 @@ def _norm2(A, v, iters: int = 2):
         u = v.float()
         for _ in range(iters):
             u = F.normalize(A.t() @ (A @ u), dim=0, eps=1e-12)
-        v.copy_(u)
+        v.copy_(torch.where(torch.isfinite(u).all(), u, v))
     return (A @ u).norm()
 
 

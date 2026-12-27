@@ -1295,3 +1295,21 @@ models are far from converged, and Transformers are known to start slower. Wheth
   Runs on a shared CPU must be sequential.
 - The old long-context loss (1.673 vs 1.482 at 4,096, before the episodic window and cap) is not reproduced at
   1,024 on CPU. `kaggle_queue.sh 9` checks 4,096 on GPU at 10M.
+
+**36M, 4× budget (14,400 s T4, context 512, seed 0):**
+
+| Model | steps | val bpc |
+|---|---|---|
+| Transformer full 512 | 108,856 | **1.2768** (1.4674 at 3,000 s) |
+| PRISM-U + cap (lr 1.2e-3) | 68,024 | NaN — train loss first non-finite before step ~12K (val 1.585 → 1.612), weights NaN by ~19K |
+
+- The cap does not make long high-lr training safe: the 4h schedule keeps the lr near peak 4.8× longer than the
+  3,000 s runs, and PRISM-U blew up during that phase. No PRISM-U number for this budget yet.
+- Fixes (philosophy-neutral, training-side):
+  1. `exp_lm.py --guard N` (default 500): snapshot the healthy state every N steps in memory; on 20 consecutive
+     non-finite losses or any non-finite weight/buffer, restore the snapshot and halve the lr. The run adapts its own lr
+     instead of dying. Tested on CPU with an injected NaN (`--inject_nan`): restored and kept training.
+  2. The power-iteration vectors of the majorizer (non-learned buffers, updated in every forward) now keep their
+     previous value when an update is non-finite, so one bad forward can't poison every later step.
+- Steps in 4h: PRISM-U 68K vs Transformer 109K (1.6×), but the PRISM-U count includes NaN steps, so it is not a clean
+  throughput number.
