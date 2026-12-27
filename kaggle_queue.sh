@@ -27,7 +27,7 @@ case "$1" in
        --solver picard --seed 0
      python kaggle_run.py push prismu-gpu-b512e512s1 exp_lm.py $COMMON $B512 $PRISM --epi 512 --seed 1 ;;
   4) # scale-up ×3.5: 36M params, 6 layers, context 512, same 3,000 s (PRISM-U window 512 vs Transformer full 512)
-     python kaggle_run.py push prismu-gpu-36m exp_lm.py $COMMON $B512 --models prismu --lr 0.002 --d_model 640 \
+     python kaggle_run.py push prismu-gpu-36m-lr12 exp_lm.py $COMMON $B512 --models prismu --lr 0.0012 --d_model 640 \
        --layers 6 --d 384 --emb 192 --heads 12 --d_head 32 --dec_hidden 576 --K 4 --K_lo 1 --K_hi_prob 0.1 \
        --mlp 2.6667 --shift_key --solver picard --k_sweep 0,1,2 --epi 512 --seed 0
      python kaggle_run.py push tf-gpu-36m exp_lm.py $COMMON $B512 --models transformer --lr 0.001 --layers 6 \

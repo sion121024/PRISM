@@ -1198,3 +1198,15 @@ quiet는 망각이 줄었지만(최종 쌍32 0.917 vs zero 0.855) 쌍 96은 여�
 vs 고정 평균 0.807 [2 run]). 크기를 사람이 고를 필요가 없다 — "파라미터 확장의 자율성" 목표의 회상 축 달성.
 (성장 모델은 최종 6헤드라 파라미터는 13% 더 많지만, 처음 두 단계는 더 작은 모델로 학습했다.)
 기본값을 `split_noise=1.0`으로 변경. 남은 과제: LM 축(층 성장, 1.5% bpc 손해)에도 split형 대칭 깨기 적용.
+
+### 36M scale-up (×3.5, 6 layers, context 512, 3,000 s T4)
+
+| Model | params | steps | val bpc |
+|---|---|---|---|
+| Transformer full 512 (lr 1e-3) | 35.88M | 24,549 | 1.4674 |
+| PRISM-U epi 512 (lr 2e-3) | 36.36M | 14,611 | NaN — diverged at step ~3,000 (bpc 1.81 → 33.6 → NaN) |
+
+- At equal wall-clock, the 36M Transformer is *worse* than the 10M one (1.4674 vs 1.4158): 3,000 s on one T4 is
+  compute-bound, so this scale is undertrained for both families.
+- PRISM-U diverged at peak lr: the 10M lr 2e-3 does not transfer to width 640. Relaunched with lr 1.2e-3
+  (≈ 2e-3 × 416/640, width-scaled) as `prismu-gpu-36m-lr12`.
