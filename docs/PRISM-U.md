@@ -1252,3 +1252,23 @@ is ~2× (12.1K vs 24.5K steps in 3,000 s). Most of the throughput deficit is the
 fp32 islands for the delta rule, episodic retrieval and scans on a T4 without bf16), not arithmetic. That is an
 engineering target, not a property of the algorithm: closing it would put PRISM-U's 5.2% quality lead on equal steps
 *and* equal time.
+
+**Inference cost at 36M (`python bench_inference_cost.py --size 36m --epi 512`, forward FLOPs per generated token, K=1):**
+the same models as the 36M runs above. PRISM-U carries a fixed state (x, S, the 512-slot episodic window, conv taps):
+9.6 MB in fp32 at any context length. The Transformer carries a KV cache of 2·L·d·T floats and attends over all of it.
+
+| context | PRISM-U MFLOP/tok | Transformer MFLOP/tok | compute × | PRISM-U state | TF KV cache | memory × |
+|---|---|---|---|---|---|---|
+| 512 (training ctx) | 100.4 | ~80 | 0.8× | 9.3 MB | 16.5 MB | ~2× |
+| 4,096 | 100.4 | 140.9 | 1.4× | 9.3 MB | 132 MB | 14× |
+| 16,384 | 100.4 | 348.6 | 3.5× | 9.3 MB | 528 MB | 57× |
+| 65,536 | 100.4 | 1,179 | 11.7× | 9.3 MB | 2.1 GB | 226× |
+| 262,144 | 100.4 | 4,501 | 44.8× | 9.3 MB | 8.4 GB | 905× |
+| 1,048,576 | 100.4 | 17,788 | 177× | 9.3 MB | 33.8 GB | 3,620× |
+
+- The "100× memory" target is met from ~30K tokens of context and the "100× compute" target from ~600K tokens,
+  per generated token. At the 512-token training context PRISM-U costs about the same as the Transformer, slightly more.
+- This is an asymptotic property of the fixed-size state (O(1) per token vs O(T)), not a kernel trick. Whether the
+  quality holds at those lengths is a separate question; the long-context generalisation measured earlier was at 10M.
+- The small-config table (`results_inference_cost.json`) was re-measured with the current code: PRISM-U is 2.37
+  MFLOP/token there (was 2.23), with the same crossover shape.

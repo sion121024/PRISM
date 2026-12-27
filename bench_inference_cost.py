@@ -25,13 +25,18 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--epi", type=int, default=128)
     p.add_argument("--K", type=int, default=1)
+    p.add_argument("--size", default="small", choices=["small", "36m"])
     a = p.parse_args()
     cfg = argparse.Namespace(d=128, emb=64, heads=4, d_head=16, dec_hidden=128, solver="picard",
                              write_at="obs", mlp=2.6667, epi=a.epi, direct_read=False, shift_key=True,
                              a_init=0.0, conv=4, d_model=128, layers=3, K=a.K, K_lo=a.K, gdn_d=0,
                              mamba_d=0, tf_d=152, layer_kw="{}")
-    pm, tm = build("prismu", cfg).eval(), build("transformer", cfg).eval()
-    L, d, H, dh = 3, 152, cfg.heads, cfg.d_head
+    if a.size == "36m":   # the 36M GPU configs (kaggle_queue.sh entries 4-7)
+        cfg.__dict__.update(d=384, emb=192, heads=12, d_head=32, dec_hidden=576, d_model=640,
+                            layers=6, tf_d=704, layer_kw='{"precond": "cap"}')
+    pm = build("prismu", cfg).eval()
+    tm = build("transformer", argparse.Namespace(**{**vars(cfg), "heads": 8 if a.size == "36m" else cfg.heads})).eval()
+    L, d, H, dh = cfg.layers, cfg.tf_d, cfg.heads, cfg.d_head
     # PRISM per-token FLOPs (window attention included; constant in context length)
     T0 = 4 * a.epi
     pf = flops(pm, T0) / T0
@@ -51,7 +56,8 @@ def main():
     for r in rows:
         print(f"{r['T']:>9,} | {r['prism_flops']/1e6:>15.2f} {r['tf_flops']/1e6:>12.2f} {r['flop_ratio']:>8.1f}× | "
               f"{r['prism_state_kb']:>8.0f} KB {r['tf_kv_kb']/1024:>9.1f} MB {r['mem_ratio']:>7.0f}×")
-    json.dump(rows, open("results_inference_cost.json", "w"), indent=1)
+    out = "results_inference_cost.json" if a.size == "small" else f"results_inference_cost_{a.size}.json"
+    json.dump(rows, open(out, "w"), indent=1)
 
 
 if __name__ == "__main__":
