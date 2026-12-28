@@ -55,6 +55,13 @@ case "$1" in
      B4K="--block 4096 --batch_size 1 --eval_bs 1"
      python kaggle_run.py push prismu-gpu-ctx4k exp_lm.py $COMMON $B4K $PRISM --epi 512 --layer_kw '{"precond": "cap"}' --seed 0
      python kaggle_run.py push tf-gpu-ctx4k exp_lm.py $COMMON $B4K $TF --seed 0 ;;
+  9p|9t) # the two halves of 9, one at a time when only one GPU slot is free
+     B4K="--block 4096 --batch_size 1 --eval_bs 1"
+     if [ "$1" = 9p ]; then
+       python kaggle_run.py push prismu-gpu-ctx4k exp_lm.py $COMMON $B4K $PRISM --epi 512 --layer_kw '{"precond": "cap"}' --seed 0
+     else
+       python kaggle_run.py push tf-gpu-ctx4k exp_lm.py $COMMON $B4K $TF --seed 0
+     fi ;;
   11) # 36M 4× budget, PRISM-U rerun with the divergence guard (the first 4h run went NaN at ~12K steps)
      python kaggle_run.py push prismu-gpu-36m-cap-4h-g exp_lm.py $COMMON $B512 --time_budget 14400 --models prismu \
        --lr 0.0012 --d_model 640 --layers 6 --d 384 --emb 192 --heads 12 --d_head 32 --dec_hidden 576 --K 4 --K_lo 1 \
