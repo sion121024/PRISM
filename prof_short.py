@@ -79,6 +79,9 @@ def variants():
          "prismu K=1 no mlp": (P(K=1, K_train=(1, 1), mlp_mult=0.0), lambda: None),
          "prismu K=1 no conv": (P(K=1, K_train=(1, 1), conv=0), lambda: None),
          "prismu K=1 no precond": (P(K=1, K_train=(1, 1), precond=False), lambda: None)}
+    fp16 = lambda: setattr(U, "EPI_FP16", True)
+    v["prismu K=1 EPI_FP16"] = (P(K=1, K_train=(1, 1)), fp16)
+    v["prismu run mix + EPI_FP16"] = (mix, fp16)
     for c in (32, 128):
         v[f"prismu K=1 MEM_CHUNK={c}"] = (P(K=1, K_train=(1, 1)), lambda c=c: setattr(U, "MEM_CHUNK", c))
     return v
@@ -89,6 +92,20 @@ if cfg.only:
     run(cfg.only, mk, setup)
     raise SystemExit
 import subprocess, sys
+if dev.type == "cuda":   # parity of the fp16 episodic attention (unit-norm q, k; beta as trained, up to ~20)
+    g = torch.Generator(device="cpu").manual_seed(0)
+    H, dh = base["heads"], base["d_head"]
+    Qr, Kr = (F.normalize(torch.randn(cfg.B, cfg.T, H, dh, generator=g), dim=-1).to(dev) for _ in range(2))
+    Vr = torch.randn(cfg.B, cfg.T, H, dh, generator=g).to(dev)
+    for bmax in (2.0, 20.0):
+        beta = (torch.rand(H, generator=g) * bmax).to(dev)
+        ref = U.window_retrieve(Qr, Kr, Vr, beta, base["epi_window"])
+        U.EPI_FP16 = True
+        with torch.autocast("cuda", dtype=torch.float16):
+            out = U.window_retrieve(Qr, Kr, Vr, beta, base["epi_window"])
+        U.EPI_FP16 = False
+        print(f"EPI_FP16 parity (beta<= {bmax}): max abs err {(out - ref).abs().max().item():.2e}, "
+              f"rel {((out - ref).norm() / ref.norm()).item():.2e}", flush=True)
 for name in variants():   # one process each: CUDA-graph pools are not returned to the allocator
     subprocess.run([sys.executable] + sys.argv + ["--only", name])
 

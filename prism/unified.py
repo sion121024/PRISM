@@ -163,8 +163,20 @@ def chunk_delta_rule(S0, Q, Kk, V, eta, keep, C: int = 32):
     return R, S
 
 
-@torch.autocast("cuda", enabled=False)
+EPI_FP16 = False   # episodic SDPA in fp16 when the caller runs under fp16 autocast (tensor cores; T4 fp32 is slow)
+
+
 def window_retrieve(Q, Kk, V, beta, W: int):
+    """See _window_retrieve. Under fp16 autocast on CUDA with EPI_FP16, the attention runs in fp16
+    (SDPA accumulates in fp32; queries are unit vectors × β) and the result is returned in fp32."""
+    if EPI_FP16 and Q.is_cuda and torch.is_autocast_enabled("cuda"):
+        with torch.autocast("cuda", enabled=False):
+            return _window_retrieve(Q.half(), Kk.half(), V.half(), beta.half(), W).float()
+    with torch.autocast("cuda", enabled=False):
+        return _window_retrieve(Q.float(), Kk.float(), V.float(), beta, W)
+
+
+def _window_retrieve(Q, Kk, V, beta, W: int):
     """Episodic memory: one Hopfield retrieval over the last W observations.
 
     Modern Hopfield energy E_epi(ξ) = −β⁻¹ log Σ_j exp(β k_jᵀ ξ) + ½‖ξ‖²; its CCCP step from the
@@ -173,7 +185,7 @@ def window_retrieve(Q, Kk, V, beta, W: int):
     Computed blockwise (each block of W queries sees its own block and the previous one): O(T·W).
     """
     B, T, H, dh = Q.shape
-    Q, Kk, V = Q.float(), Kk.float(), V.float()    # autocast is off here: one dtype for SDPA
+    # autocast is off here; Q, Kk, V share one dtype (fp32, or fp16 via EPI_FP16)
     if W <= 0 or W >= T:     # global episodic memory: the buffer holds the whole context
         q, k, v = ((z * beta.view(1, 1, H, 1) if z is Q else z).transpose(1, 2) for z in (Q, Kk, V))
         return F.scaled_dot_product_attention(q, k, v, is_causal=True, scale=1.0).transpose(1, 2)
