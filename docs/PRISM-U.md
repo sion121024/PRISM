@@ -1302,6 +1302,7 @@ models are far from converged, and Transformers are known to start slower. Wheth
 |---|---|---|
 | Transformer full 512 | 108,856 | **1.2768** (1.4674 at 3,000 s) |
 | PRISM-U + cap (lr 1.2e-3) | 68,024 | NaN — train loss first non-finite before step ~12K (val 1.585 → 1.612), weights NaN by ~19K |
+| **PRISM-U + cap, guarded rerun** (`kaggle_queue.sh 11`) | 68,889 | 1.2850 (mixed-K train eval); **K=1 1.2692** |
 
 - The cap does not make long high-lr training safe: the 4h schedule keeps the lr near peak 4.8× longer than the
   3,000 s runs, and PRISM-U blew up during that phase. No PRISM-U number for this budget yet.
@@ -1402,3 +1403,10 @@ before epi window and cap) gave 1.673 vs Transformer 1.482.
   grows with the context. At equal steps (~9.7K) PRISM-U was already at ~1.46 vs 1.83.
 - Caveat: one seed; the Transformer is still falling slowly (1.850 → 1.828 over the last 600 s) and would need far
   more time to close the gap. Equal-wall-time is the fair budget here, since compute is what a user pays.
+
+**Guarded 4h rerun result (`kaggle_queue.sh 11`, 36.36M, 14,400 s, seed 0):** finished cleanly — **zero guard
+restores**, no NaN; the blow-up did not recur (consistent with the stochastic-event reading of trace pair 14).
+K sweep: K=0 2.950, **K=1 1.2692**, K=2 1.2839. Same K=1 eval as the 3,000 s table: **PRISM-U 1.2692 vs Transformer
+1.2768 (−0.6%)** with 37% fewer steps (68.9K vs 108.9K). The lead shrinks from −5.2% at 3,000 s to −0.6% at 4×
+budget: the Transformer gains more from extra compute at a 512 context. One seed, so this is a tie-to-slight-win, not
+a clear win. PRISM-U was still falling slowly (1.2865 → 1.2850 over the last 1,440 s).
