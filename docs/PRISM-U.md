@@ -1498,6 +1498,10 @@ K=1/2/4 = 1.973 / 1.980 / 1.980 (3,134 steps), seed 1 1.978 / 1.991 / 1.992 (3,0
 on language either; it only costs steps. So the inner clock's benefit on byte LM saturates at K=1 (consistent with the
 GPU k_sweeps); deeper K stays *safe* with the 10% tail but is not a quality lever here. Default unchanged (10%).
 
+**Learning-rate check (is the 4K result lr-limited?)** Same 4K CPU setup. PRISM-U K=1: lr 2e-3 1.961 / 1.948 (seeds
+0/1, mean 1.954); lr 3e-3 1.935 / 1.958 (mean 1.947); lr 4e-3 seed 0 1.960. Transformer lr 3e-3 seed 0 2.049 (vs 2.047
+at 2e-3). Neither model is lr-limited at 2e-3 (differences inside seed noise), so the 4K comparison stands as is.
+
 **GDN / Mamba-2 at 4,096 on CPU (not informative):** same 1,200 s setup, two seeds — gdn_mlp (0.59M) 3.198 / 3.160 in
 176 / 173 steps; mamba2 (0.93M) 2.923 / 2.878 in 155 / 153 steps. Their CPU paths are reference implementations
 (fused kernels are GPU-only: fla), ~20× slower per step than PRISM-U's, so this measures implementation speed, not
