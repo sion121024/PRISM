@@ -1492,6 +1492,12 @@ only `--K 1 --K_hi_prob 0`:
   bpc at K=2). The occasional deep step is what keeps "more inner-clock time is safe". **Default stays mixed.**
   Queue 16 (same ablation at 36M on GPU, where a K=4 step costs more wall-clock) stays queued at low priority.
 
+**Ablation: more deep steps (K=4 on 30% of steps instead of 10%)?** Same 4K CPU setup, `--K_hi_prob 0.3`: seed 0
+K=1/2/4 = 1.973 / 1.980 / 1.980 (3,134 steps), seed 1 1.978 / 1.991 / 1.992 (3,091 steps); mean at K=1 **1.976 vs
+1.954** for the 10% default (worse by 0.022, outside seed noise). More deep training does not make test-time K>1 help
+on language either; it only costs steps. So the inner clock's benefit on byte LM saturates at K=1 (consistent with the
+GPU k_sweeps); deeper K stays *safe* with the 10% tail but is not a quality lever here. Default unchanged (10%).
+
 **GDN / Mamba-2 at 4,096 on CPU (not informative):** same 1,200 s setup, two seeds — gdn_mlp (0.59M) 3.198 / 3.160 in
 176 / 173 steps; mamba2 (0.93M) 2.923 / 2.878 in 155 / 153 steps. Their CPU paths are reference implementations
 (fused kernels are GPU-only: fla), ~20× slower per step than PRISM-U's, so this measures implementation speed, not
