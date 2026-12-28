@@ -100,5 +100,11 @@ case "$1" in
      python kaggle_run.py push mamba2-gpu-36m-s$sd exp_lm.py $COMMON $B512 --models mamba2 --lr 0.002 \
        --m2_d 704 --m2_layers 12 --m2_state 64 --seed $sd
      done ;;
+  15) # long context 4,096 vs the SSM class on GPU (fla kernels), 10M, same budget as 9: Mamba-2 (10.5M) and GDN (10.3M)
+     B4K="--block 4096 --batch_size 1 --eval_bs 1"
+     python kaggle_run.py push mamba2-gpu-ctx4k exp_lm.py $COMMON $B4K --models mamba2 --lr 0.002 \
+       --m2_d 368 --m2_layers 12 --m2_state 64 --seed 0
+     python kaggle_run.py push gdn-gpu-ctx4k exp_lm.py $COMMON $B4K --models gdn_mlp --lr 0.002 \
+       --d_model 384 --layers 9 --heads 12 --d_head 32 --seed 0 ;;
   *) echo "usage: $0 1|2|3|4|5|6|7|8"; exit 1 ;;
 esac
