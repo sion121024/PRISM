@@ -1417,3 +1417,15 @@ Unlike memory-head growth, perturbing a copied layer does not help — the copy 
 its ~1.5% vs a fixed final size; larger noise only throws away the copied descent. `split_noise` stays at 0 (off).
 (The noise-0 rerun gives 1.638 vs 1.616 recorded earlier for the same flags — code has changed since; compare within
 a batch only.)
+
+**Long context 4,096, small scale, two seeds (CPU, 4,096 × B1, 1,200 s each, run one after the other):**
+
+| | steps (s0 / s1) | val bpc K=1, seed 0 | seed 1 | mean |
+|---|---|---|---|---|
+| **PRISM-U epi 512 + cap** (0.58M) | 3,246 / 3,787 | **1.961** | **1.948** | **1.954** |
+| Transformer full 4,096 (0.59M) | 6,981 / 7,571 | 2.047 | 1.991 | 2.019 |
+
+- PRISM-U wins both seeds (−3.2% on the mean) with **half** the Transformer's steps. On CPU, at this tiny width,
+  the Transformer step is cheaper (the opposite of the 10M GPU run, where PRISM-U did 2.1× more steps) — so the CPU win
+  is a per-step quality win, and the 10M GPU win (−25%) adds the throughput advantage of a constant-cost state on top.
+- Both are still falling; the Transformer's last-third improvement is ~0.02, PRISM-U's ~0.03.
