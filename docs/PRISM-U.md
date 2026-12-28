@@ -1330,3 +1330,20 @@ models are far from converged, and Transformers are known to start slower. Wheth
 - Mamba-2 is the slowest per step here (~9K steps). Caveat: it runs on fla's `chunk_simple_gla` kernel (scalar decay
   per head, the SSD form) in fp16 on a T4, not the official `mamba_ssm` Triton kernels, and its lr (2e-3) was not
   tuned. A tuned/official Mamba-2 could be faster; the comparison is fair in budget and params, not in engineering.
+
+**GPU profile of the 36M step (`prof_short.py --size 36m --amp`, T4, batch 8 × 512, CUDA graphs, fp16 autocast):**
+
+| variant | ms/step |
+|---|---|
+| Transformer (matched params) | 109.8 |
+| PRISM-U, training K mix (K=1, 10% K=4) | 236.9 (2.16×) |
+| PRISM-U K=1 / K=4 fixed | 219.9 / 280.1 |
+| K=1, no episodic window / no MLP / no conv / no precond | 188.5 / 175.3 / 210.8 / 219.1 |
+| K=1 with `fp32_descent` | 238.2 (+8%) |
+
+- The 2× step-time gap reproduces with AMP (without AMP it is only 1.33×: 417 vs 314 ms): fp16 tensor cores speed up
+  the Transformer far more than PRISM-U, whose fp32 islands stay slow on a T4.
+- Largest single kernel: the episodic window's SDPA backward **in fp32** (`fmha_cutlassB_f32`, ~10% of CUDA time;
+  ~13% with forward). It ran in fp32 by design ("one dtype for SDPA"). `EPI_FP16` runs it in fp16 under autocast;
+  speed and parity measured in the next profile.
+- The precond majorizer costs nothing measurable (219.1 vs 219.9). The delta-rule (fla) kernels are ~15%.
