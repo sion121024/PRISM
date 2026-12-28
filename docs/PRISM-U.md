@@ -1317,3 +1317,16 @@ models are far from converged, and Transformers are known to start slower. Wheth
   no divergence at all, val 1.964 and still falling. So the GPU divergence is not a property of the energy descent at
   high lr in exact arithmetic. Leading suspects: fp16 autocast on the T4 (no bf16) inside the inner descent, and/or
   width (640). The guarded GPU rerun (`kaggle_queue.sh 11`) logs which tensors break first and the per-layer α/L.
+
+**36M, 3,000 s T4, context 512 — with a Mamba-2 (SSD) baseline (`kaggle_queue.sh 8`):**
+
+| Model | params | steps (s0 / s1) | val bpc s0 | s1 | mean |
+|---|---|---|---|---|---|
+| **PRISM-U + cap** (K=1) | 36.36M | 12,257 / 13,004 | 1.4017 | 1.3891 | **1.3954** |
+| Transformer full 512 | 35.88M | 24,549 / 23,042 | 1.4674 | 1.4763 | 1.4719 |
+| Mamba-2 (d 704 × 12, d_state 64, headdim 64) | 37.24M | 9,463 / 8,936 | 1.5675 | 1.5312 | 1.5494 |
+
+- PRISM-U leads Mamba-2 by 0.154 bpc (−9.9%) and the Transformer by 0.077 (−5.2%) at equal wall time and size.
+- Mamba-2 is the slowest per step here (~9K steps). Caveat: it runs on fla's `chunk_simple_gla` kernel (scalar decay
+  per head, the SSD form) in fp16 on a T4, not the official `mamba_ssm` Triton kernels, and its lr (2e-3) was not
+  tuned. A tuned/official Mamba-2 could be faster; the comparison is fair in budget and params, not in engineering.
