@@ -1353,3 +1353,8 @@ inner descent in fp32 (`fp32_descent`) diverges exactly as before: val 1.788 at 
 (original: 1.814 at 2.6K → 33.6 at 4.0K → NaN). The blow-up is a finite loss explosion first, then NaN: a genuine
 optimisation instability at width 640, not fp16 overflow in E's descent. Next: `--diag` trace of the same run
 (`kaggle_queue.sh 13`) to see which quantity runs away first (grad norm, episodic β, precisions π, weight norms).
+
+**`EPI_FP16` (second profile, same setup):** parity of the fp16 episodic attention vs fp32: relative error 3.3e-4
+(β ≤ 2) and 7.7e-4 (β ≤ 20). Speed: training mix **234.3 → 208.6 ms/step (−11%)**, K=1 226.0 → 204.0. Peak memory
+3.18 → 3.11 GB. The Transformer measures 112.8, so the gap goes 2.08× → **1.85×**. Now the default.
+Remaining budget at K=1 (≈204 ms): MLP ~48 ms, episodic ~18, conv ~15, delta rule (fla) ~15%, the rest elementwise.

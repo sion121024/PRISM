@@ -163,7 +163,7 @@ def chunk_delta_rule(S0, Q, Kk, V, eta, keep, C: int = 32):
     return R, S
 
 
-EPI_FP16 = False   # episodic SDPA in fp16 when the caller runs under fp16 autocast (tensor cores; T4 fp32 is slow)
+EPI_FP16 = True    # episodic SDPA in fp16 when the caller runs under fp16 autocast (tensor cores; T4 fp32 is slow)
 
 
 def window_retrieve(Q, Kk, V, beta, W: int):
