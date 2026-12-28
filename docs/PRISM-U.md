@@ -1347,3 +1347,9 @@ models are far from converged, and Transformers are known to start slower. Wheth
   ~13% with forward). It ran in fp32 by design ("one dtype for SDPA"). `EPI_FP16` runs it in fp16 under autocast;
   speed and parity measured in the next profile.
 - The precond majorizer costs nothing measurable (219.1 vs 219.9). The delta-rule (fla) kernels are ~15%.
+
+**fp16 hypothesis rejected (`kaggle_queue.sh 12`):** the original divergent 36M config (lr 2e-3, no precond) with the
+inner descent in fp32 (`fp32_descent`) diverges exactly as before: val 1.788 at step 2.3K → **30.5 at 3.5K** → NaN
+(original: 1.814 at 2.6K → 33.6 at 4.0K → NaN). The blow-up is a finite loss explosion first, then NaN: a genuine
+optimisation instability at width 640, not fp16 overflow in E's descent. Next: `--diag` trace of the same run
+(`kaggle_queue.sh 13`) to see which quantity runs away first (grad norm, episodic β, precisions π, weight norms).

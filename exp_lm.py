@@ -82,6 +82,29 @@ def eval_bpc(model, val, cfg, device, **kw):
     return tot / cnt / math.log(2), (sum(steps) / len(steps) if steps else None)
 
 
+def diag_print(model, step, loss, gnorm):
+    """Training-dynamics trace for divergence hunting: loss, pre-clip grad norm, and every layer's
+    unbounded scalars (episodic sharpness β, gain, precisions π, inner step α/L) and weight norms."""
+    with torch.no_grad():
+        parts = [f"diag {step} loss {loss.item() / math.log(2):.3f} gnorm {float(gnorm):.3g}"]
+        for i, l in enumerate(getattr(model, "layers", [])):
+            if not hasattr(l, "_params"):
+                continue
+            P = l._params()
+            t = [f"pi1 {P['pi1'].max().item():.3g}", f"pi3 {P['pi3'].max().item():.3g}",
+                 f"a {P['alpha'].float().mean().item():.3g}"]
+            if P.get("pi2") is not None:
+                t.append(f"pi2 {P['pi2'].max().item():.3g}")
+            if getattr(l, "epi_window", 0):
+                t += [f"beta {l.log_beta.exp().max().item():.3g}", f"gain {l.epi_gain.abs().max().item():.3g}"]
+            if getattr(l, "precond", False):
+                t.append(f"L {l._majorizer(P).item():.3g}")
+            t += [f"|W1| {l.W1.weight.norm().item():.3g}", f"|W2| {l.W2.weight.norm().item():.3g}",
+                  f"|Wv| {l.Wv.weight.norm().item():.3g}" if hasattr(l, "Wv") else ""]
+            parts.append(f"L{i}[" + " ".join(x for x in t if x) + "]")
+        print("  " + " ".join(parts), flush=True)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--device", default="cpu")
@@ -146,6 +169,7 @@ def main():
     p.add_argument("--no_graph", action="store_true")
     p.add_argument("--guard", type=int, default=500,
                    help="snapshot every N steps; restore + halve lr on divergence (0 = off)")
+    p.add_argument("--diag", type=int, default=0, help="print training-dynamics diagnostics every N steps")
     p.add_argument("--inject_nan", type=int, default=0, help="debug: corrupt one weight at this step")
     p.add_argument("--compile", action="store_true",
                    help="torch.compile the training forward (all models alike; CPU inductor fuses elementwise ops)")
@@ -270,7 +294,9 @@ def main():
             opt.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.unscale_(opt)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            if cfg.diag and step % cfg.diag == 0:
+                diag_print(model, step, loss, gnorm)
             scaler.step(opt); scaler.update()
             if budget <= 0:
                 sch.step()
