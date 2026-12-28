@@ -1358,3 +1358,15 @@ optimisation instability at width 640, not fp16 overflow in E's descent. Next: `
 (β ≤ 2) and 7.7e-4 (β ≤ 20). Speed: training mix **234.3 → 208.6 ms/step (−11%)**, K=1 226.0 → 204.0. Peak memory
 3.18 → 3.11 GB. The Transformer measures 112.8, so the gap goes 2.08× → **1.85×**. Now the default.
 Remaining budget at K=1 (≈204 ms): MLP ~48 ms, episodic ~18, conv ~15, delta rule (fla) ~15%, the rest elementwise.
+
+**Divergence trace (`kaggle_queue.sh 13`, lr 2e-3, no precond, `--diag 100`):** with the 1,500 s schedule the peak
+lr arrives sooner and the run breaks at step ~600 (loss 2.43 → 4.43 → NaN at 700).
+- All energy scalars stay tame through the blow-up: π1 0.87–0.99, π2 ≈ 2.9–3.0, π3 ≈ 0.5, α 0.27–0.28, episodic
+  β 6.6–11.4, gain 0.7–1.2. Weights stay finite.
+- What moves: **‖W1‖ (decoder input weights) grows 13.9 → 22.1 in 700 steps** (×1.6), ‖W2‖ 8 → 10–13.6. E's curvature
+  bound L ∝ ‖W2ᵀΠ1W2‖‖W1‖² therefore rises ~×4, while α (no precond) stays ~0.27: α·L can cross the stability limit
+  of the inner gradient step, and the Picard sweep then amplifies x. Hypothesis, not yet confirmed.
+- After the blow-up `gnorm` reads 0: GradScaler kept skipping inf steps until the scale underflowed — the model is
+  frozen, not NaN. Same pattern explains the 4h run's long NaN tail.
+- Next (`kaggle_queue.sh 14`): the same trace with activations (inner-state x rms, residual rms, logits at K=1 and
+  K=4), without and with the cap, to see whether x explodes first and whether the cap holds at lr 2e-3.

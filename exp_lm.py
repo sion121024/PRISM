@@ -82,7 +82,7 @@ def eval_bpc(model, val, cfg, device, **kw):
     return tot / cnt / math.log(2), (sum(steps) / len(steps) if steps else None)
 
 
-def diag_print(model, step, loss, gnorm):
+def diag_print(model, step, loss, gnorm, toks=None):
     """Training-dynamics trace for divergence hunting: loss, pre-clip grad norm, and every layer's
     unbounded scalars (episodic sharpness β, gain, precisions π, inner step α/L) and weight norms."""
     with torch.no_grad():
@@ -103,6 +103,27 @@ def diag_print(model, step, loss, gnorm):
                   f"|Wv| {l.Wv.weight.norm().item():.3g}" if hasattr(l, "Wv") else ""]
             parts.append(f"L{i}[" + " ".join(x for x in t if x) + "]")
         print("  " + " ".join(parts), flush=True)
+        if toks is not None and hasattr(model, "layers"):    # activations: per-layer output and logits, K=1 vs K=4
+            for K in (1, 4):
+                acts, xs = [], []
+                def hook(m, i, o):
+                    acts.append(o[0] if isinstance(o, tuple) else o)
+                    st = o[1] if isinstance(o, tuple) and len(o) > 1 else None
+                    if isinstance(st, (tuple, list)) and torch.is_tensor(st[0]):
+                        xs.append(st[0])
+                hooks = [l.register_forward_hook(hook) for l in model.layers]
+                was = model.training
+                model.eval()
+                try:
+                    lg = model(toks, K=K)["logits"]
+                finally:
+                    model.train(was)
+                    for h in hooks:
+                        h.remove()
+                print(f"    acts K={K}: logits max {lg.abs().max().item():.3g} | layer out rms "
+                      + " ".join(f"{a.float().pow(2).mean().sqrt().item():.3g}" for a in acts)
+                      + " | last x rms " + " ".join(f"{x.float().pow(2).mean().sqrt().item():.3g}" for x in xs),
+                      flush=True)
 
 
 def main():
@@ -296,7 +317,7 @@ def main():
             scaler.unscale_(opt)
             gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             if cfg.diag and step % cfg.diag == 0:
-                diag_print(model, step, loss, gnorm)
+                diag_print(model, step, loss, gnorm, b[:2, :-1])
             scaler.step(opt); scaler.update()
             if budget <= 0:
                 sch.step()

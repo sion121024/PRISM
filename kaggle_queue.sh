@@ -71,6 +71,14 @@ case "$1" in
      python kaggle_run.py push prismu-gpu-36m-diag exp_lm.py $COMMON $B512 --time_budget 1500 --models prismu --lr 0.002 \
        --d_model 640 --layers 6 --d 384 --emb 192 --heads 12 --d_head 32 --dec_hidden 576 --K 4 --K_lo 1 \
        --K_hi_prob 0.1 --mlp 2.6667 --shift_key --solver picard --k_sweep 1 --epi 512 --guard 0 --diag 100 --seed 0 ;;
+  14) # same trace pair, now with activations (layer-out rms, last x rms, logits at K=1/4): without and with the cap
+     for pc in none cap; do
+     LK='{}'; [ $pc = cap ] && LK='{"precond": "cap"}'
+     python kaggle_run.py push prismu-gpu-36m-diag-$pc exp_lm.py $COMMON $B512 --time_budget 1500 --models prismu \
+       --lr 0.002 --d_model 640 --layers 6 --d 384 --emb 192 --heads 12 --d_head 32 --dec_hidden 576 --K 4 --K_lo 1 \
+       --K_hi_prob 0.1 --mlp 2.6667 --shift_key --solver picard --k_sweep 1 --epi 512 --layer_kw "$LK" --guard 0 \
+       --diag 100 --seed 0
+     done ;;
   10) # where the 36M PRISM-U step time goes (vs Transformer): ablations + eager CUDA profile, batch 8 × 512
      python kaggle_run.py push prof-gpu-36m prof_short.py --device cuda --size 36m --B 8 --T 512 --amp ;;
   7) # 36M, 4× budget (14,400 s): does the gap hold once both are less undertrained?
