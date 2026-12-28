@@ -79,7 +79,6 @@ def variants():
          "prismu K=1 no mlp": (P(K=1, K_train=(1, 1), mlp_mult=0.0), lambda: None),
          "prismu K=1 no conv": (P(K=1, K_train=(1, 1), conv=0), lambda: None),
          "prismu K=1 no precond": (P(K=1, K_train=(1, 1), precond=False), lambda: None)}
-    v["prismu run mix (EPI_FP16 default)"] = (mix, lambda: None)
     v["prismu run mix + CONV_SHIFT"] = (mix, lambda: setattr(U, "CONV_SHIFT", True))
     for c in (32, 128):
         v[f"prismu K=1 MEM_CHUNK={c}"] = (P(K=1, K_train=(1, 1)), lambda c=c: setattr(U, "MEM_CHUNK", c))
