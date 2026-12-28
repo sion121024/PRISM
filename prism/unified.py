@@ -1019,7 +1019,7 @@ class PRISMU(nn.Module):
                 nn.init.zeros_(layer.mlp.w3.weight)
 
     @torch.no_grad()
-    def grow_layer(self, copy_last: bool = False, preserve: bool = True) -> "EnergyLayer":
+    def grow_layer(self, copy_last: bool = False, preserve: bool = True, split_noise: float = 0.0) -> "EnergyLayer":
         """Autonomous growth: append one EnergyLayer that starts as the identity on the residual stream.
 
         Every path from the new layer into the stream (out_proj, out_v, out_r, out_delta, MLP w3) starts at
@@ -1031,6 +1031,10 @@ class PRISMU(nn.Module):
         layer.use_compile = self._compile
         if copy_last:     # start the new descent from the last layer's learned energy (stacking init)
             layer.load_state_dict(self.layers[-1].state_dict())
+            if split_noise > 0:   # break the copy symmetry (as grow_heads' split): matrices += noise·std·randn
+                for prm in layer.parameters():
+                    if prm.dim() >= 2 and prm.abs().sum() > 0:
+                        prm.add_(torch.randn_like(prm) * prm.std() * split_noise)
         for name in (("out_proj", "out_v", "out_r", "out_delta") if preserve else ()):
             m = getattr(layer, name, None)
             if isinstance(m, nn.Linear):
