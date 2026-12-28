@@ -1479,6 +1479,19 @@ a batch only.)
 - Both are still falling (last-third drop: PRISM-U ~0.02, Transformer ~0.04), so the converged gap is unknown and is
   likely smaller than this.
 
+**Ablation: train at K=1 only (drop the 10% K=4 tail)?** CPU, 4,096 × B1, 1,200 s, same config as the 4K row above,
+only `--K 1 --K_hi_prob 0`:
+
+| training | seed 0 (steps) | seed 1 (steps) | mean @ K=1 | eval @ K=2 |
+|---|---|---|---|---|
+| mixed (K=1, 10% K=4; default) | 1.961 (3,246) | 1.948 (3,787) | 1.954 | ≈ K=1 (stays safe) |
+| K=1 only | 1.946 (3,212) | 1.961 (n/a) | 1.953 | **2.309 / 2.457** (breaks) |
+
+- Tie at K=1 (difference 0.001, inside seed noise ~0.015), and the K=4 tail costs no measurable steps here.
+- Dropping the tail breaks the dual clock: a model trained only at K=1 gets *worse* when it thinks longer (+0.36…0.50
+  bpc at K=2). The occasional deep step is what keeps "more inner-clock time is safe". **Default stays mixed.**
+  Queue 16 (same ablation at 36M on GPU, where a K=4 step costs more wall-clock) stays queued at low priority.
+
 **GDN / Mamba-2 at 4,096 on CPU (not informative):** same 1,200 s setup, two seeds — gdn_mlp (0.59M) 3.198 / 3.160 in
 176 / 173 steps; mamba2 (0.93M) 2.923 / 2.878 in 155 / 153 steps. Their CPU paths are reference implementations
 (fused kernels are GPU-only: fla), ~20× slower per step than PRISM-U's, so this measures implementation speed, not
