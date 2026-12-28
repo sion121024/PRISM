@@ -1429,3 +1429,17 @@ a batch only.)
   the Transformer step is cheaper (the opposite of the 10M GPU run, where PRISM-U did 2.1× more steps) — so the CPU win
   is a per-step quality win, and the 10M GPU win (−25%) adds the throughput advantage of a constant-cost state on top.
 - Both are still falling; the Transformer's last-third improvement is ~0.02, PRISM-U's ~0.03.
+
+**Long context 16,384, small scale (CPU, 16,384 × B1, 1,200 s each, seed 0, run one after the other):**
+
+| | steps | tokens seen | val bpc |
+|---|---|---|---|
+| **PRISM-U epi 512 + cap** (0.58M, K=1) | 814 | 13.3M | **2.259** |
+| Transformer full 16,384 (0.59M) | 518 | 8.5M | 3.694 |
+
+- **PRISM-U −39%.** The gap grows with context: 1,024 −4.8% → 4,096 −3.2% (CPU) → 16,384 −39%. At 16K the
+  Transformer's step is now *slower* than PRISM-U's on CPU too (518 vs 814 steps): attention cost grows with the context,
+  PRISM-U's does not.
+- Caveat: at batch 1 × 16K both models get few optimizer updates in 20 min, so both are far from converged (PRISM-U 2.26
+  here vs 1.95 at 4K). Part of the gap is the Transformer's slower start at few updates; per token seen, the Transformer at
+  16K (8.5M tokens, 3.69) is also behind its own 4K run at fewer tokens (2.7M, 3.10). One seed.
