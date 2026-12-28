@@ -1445,3 +1445,8 @@ a batch only.)
   16K (8.5M tokens, 3.69) is also behind its own 4K run at fewer tokens (2.7M, 3.10).
 - Seed 1: PRISM-U **2.217** (789 steps) vs Transformer 3.459 (514 steps). A repeat of seed 0 gave 2.269 vs 3.708
   (run-to-run noise ~0.01). **Two-seed mean: PRISM-U 2.238 vs Transformer 3.577 (−37%).**
+
+**GDN / Mamba-2 at 4,096 on CPU (not informative):** same 1,200 s setup, two seeds — gdn_mlp (0.59M) 3.198 / 3.160 in
+176 / 173 steps; mamba2 (0.93M) 2.923 / 2.878 in 155 / 153 steps. Their CPU paths are reference implementations
+(fused kernels are GPU-only: fla), ~20× slower per step than PRISM-U's, so this measures implementation speed, not
+architecture. Recorded only so it is not re-run; the fair GDN/Mamba-2 comparison needs the GPU (fla kernels).
