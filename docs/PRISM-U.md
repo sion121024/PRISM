@@ -1502,6 +1502,10 @@ GPU k_sweeps); deeper K stays *safe* with the 10% tail but is not a quality leve
 0/1, mean 1.954); lr 3e-3 1.935 / 1.958 (mean 1.947); lr 4e-3 seed 0 1.960. Transformer lr 3e-3 seed 0 2.049 (vs 2.047
 at 2e-3). Neither model is lr-limited at 2e-3 (differences inside seed noise), so the 4K comparison stands as is.
 
+**Depth check (3 layers instead of 2 at the same size?)** Same 4K CPU setup, 3 layers × d_model 104, d 96, emb 64,
+dec 104 (0.584M vs 0.580M): seed 0 K=1 **2.039** in 2,203 steps vs 1.961 in 3,246 steps for 2 layers. Worse by 0.08
+(far outside seed noise) and 32% fewer steps; seed 1 skipped. At this size width beats depth; default stays 2 layers.
+
 **GDN / Mamba-2 at 4,096 on CPU (not informative):** same 1,200 s setup, two seeds — gdn_mlp (0.59M) 3.198 / 3.160 in
 176 / 173 steps; mamba2 (0.93M) 2.923 / 2.878 in 155 / 153 steps. Their CPU paths are reference implementations
 (fused kernels are GPU-only: fla), ~20× slower per step than PRISM-U's, so this measures implementation speed, not
