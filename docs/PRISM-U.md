@@ -1370,3 +1370,20 @@ lr arrives sooner and the run breaks at step ~600 (loss 2.43 → 4.43 → NaN at
   frozen, not NaN. Same pattern explains the 4h run's long NaN tail.
 - Next (`kaggle_queue.sh 14`): the same trace with activations (inner-state x rms, residual rms, logits at K=1 and
   K=4), without and with the cap, to see whether x explodes first and whether the cap holds at lr 2e-3.
+
+**Traced pair (`kaggle_queue.sh 14`, lr 2e-3, 1,500 s, same seed as the run that broke at step 600):**
+
+| | val bpc | steps |
+|---|---|---|
+| no precond | 1.5255 | 7,126 |
+| **cap** | **1.4818** | 7,091 |
+
+- Neither run diverged this time — with the same seed and config as trace 13, which broke at step 600. The blow-up is a
+  rare stochastic event (GPU nondeterminism), not a deterministic consequence of the config.
+- The activations support the inner-step hypothesis. At step 100 *without* the cap, the last layer's inner state is
+  **8.8 rms after K=4 sweeps vs 1.3 after K=1**: deeper thinking *amplifies* x — the descent is not contractive there.
+  With the cap, K=4 gives a smaller x than K=1 in every layer at every trace point (e.g. 0.94 vs 1.12): the descent
+  stays contractive, as the energy view requires.
+- The cap is also better on quality at this lr: −0.044 bpc. It stays the default for scale-up.
+- The 4h cap divergence remains unexplained; it is rarer and later. The guarded 4h rerun (`kaggle_queue.sh 11`, now
+  with `--diag 1000`) restores and halves lr if it recurs, and logs the trace.

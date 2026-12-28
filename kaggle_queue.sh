@@ -59,7 +59,7 @@ case "$1" in
      python kaggle_run.py push prismu-gpu-36m-cap-4h-g exp_lm.py $COMMON $B512 --time_budget 14400 --models prismu \
        --lr 0.0012 --d_model 640 --layers 6 --d 384 --emb 192 --heads 12 --d_head 32 --dec_hidden 576 --K 4 --K_lo 1 \
        --K_hi_prob 0.1 --mlp 2.6667 --shift_key --solver picard --k_sweep 0,1,2 --epi 512 \
-       --layer_kw '{"precond": "cap"}' --guard 500 --seed 0 ;;
+       --layer_kw '{"precond": "cap"}' --guard 500 --diag 1000 --seed 0 ;;
   12) # fp16 hypothesis: the original divergent 36M config (lr 2e-3, no precond, NaN at ~3K steps) with only the
      # inner descent moved to fp32. No guard, so a divergence shows. If it trains, fp16 in the descent was the cause.
      python kaggle_run.py push prismu-gpu-36m-lr2-fp32 exp_lm.py $COMMON $B512 --models prismu --lr 0.002 --d_model 640 \
