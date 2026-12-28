@@ -3,6 +3,24 @@
 > 2026-12-15. 원본 소실 후 `PRISM-core` / `PRISM-latest` / 종합 정리 문서를 바탕으로
 > 철학을 중심에 두고 다시 세운 버전. 코드: `prism/unified.py`.
 
+## 0. Scoreboard vs baselines (current, 2026-12-28)
+
+Same parameter count, same data (enwik8 bytes), same wall-clock budget; val bpc, lower is better; PRISM-U evaluated at
+K=1. Details and caveats in the sections referenced below.
+
+| Setting | PRISM-U | Transformer | Mamba-2 | Verdict |
+|---|---|---|---|---|
+| GPU 10M, context 4,096, 3,000 s | **1.363** | 1.828 | queued (`kaggle_queue.sh 15`) | **PRISM-U −25%** (1 seed) |
+| CPU 0.6M, context 16,384, 1,200 s | **2.238** | 3.577 | — | **PRISM-U −37%** (2 seeds; both far from converged) |
+| CPU 0.6M, context 4,096, 1,200 s | **1.954** | 2.019 | — | **PRISM-U −3.2%** (2 seeds) |
+| CPU 0.6M, context 1,024, 1,200 s | **2.030** | 2.132 | — | **PRISM-U −4.8%** (2 seeds) |
+| GPU 36M, context 512, 3,000 s | **1.395** | 1.472 | 1.549 | **PRISM-U −5.2%** (2 seeds) |
+| GPU 36M, context 512, 14,400 s | **1.269** | 1.277 | — | tie (−0.6%, 1 seed) |
+| Inference cost / token at 1M context (36M) | — | — | — | PRISM-U 177× less compute, 3,620× less memory (analytic) |
+
+Open: GPU training step at 512 is ~1.85× slower than the Transformer's (AMP, CUDA graphs); the lead at 512 shrinks
+with more compute; fair Mamba-2 / GDN long-context runs are queued for when the GPU quota resets.
+
 ## 1. 철학을 글자 그대로
 
 PRISM의 핵심 명제는 하나다.
