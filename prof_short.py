@@ -15,6 +15,8 @@ p.add_argument("--device", default="cuda")
 p.add_argument("--B", type=int, default=32)
 p.add_argument("--T", type=int, default=512)
 p.add_argument("--size", default="small", choices=["small", "36m"])
+p.add_argument("--amp", action="store_true", help="fp16 autocast, as in the GPU training runs")
+p.add_argument("--only", default="", help="time one variant (used internally: one process per variant)")
 cfg = p.parse_args()
 dev = torch.device(cfg.device)
 base = dict(d=256, emb=128, heads=4, d_head=32, dec_hidden=256, solver="picard", write_at="obs",
@@ -28,7 +30,7 @@ if cfg.size == "36m":   # the 36M run config (kaggle_queue.sh 6/7), batch 8 × 5
 
 def step_ms(model, n=20):
     model.train()
-    tr = GraphedTrainer(model, (cfg.B, cfg.T), dev)
+    tr = GraphedTrainer(model, (cfg.B, cfg.T), dev, amp=cfg.amp)
     opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
     x = torch.randint(0, 256, (cfg.B, cfg.T + 1), device=dev)
     def one():
@@ -58,18 +60,37 @@ def run(name, mk, setup=lambda: None):
     del m; torch.cuda.empty_cache()
 
 
-target = P()().num_params()
-tf_d = min(range(32, 1025, 8 * TF_HEADS // 4), key=lambda d: abs(TransformerLM(256, d, LAYERS, heads=TF_HEADS).num_params() - target))
-run("transformer", lambda: TransformerLM(256, tf_d, LAYERS, heads=TF_HEADS))
-run("prismu full (K 1-2)", P())
-run("prismu K=1 fixed", P(K=1, K_train=(1, 1)))
-run("prismu K=2 fixed", P(K=2, K_train=(2, 2)))
-run("prismu no epi", P(epi_window=0))
-run("prismu no mlp", P(mlp_mult=0.0))
-for c in (16, 32, 128):
-    run(f"prismu MEM_CHUNK={c}", P(), lambda c=c: setattr(U, "MEM_CHUNK", c))
-U.MEM_CHUNK = -1
-run("prismu no conv", P(conv=0))
+def mix():          # the training K mix of the GPU runs: K=1, 10% K=4
+    m = P(K=4, K_train=(1, 4))()
+    m.K_hi_prob = 0.1
+    return m
+
+
+def variants():
+    target = P()().num_params()
+    tf_d = min(range(32, 1025, 8 * TF_HEADS // 4),
+               key=lambda d: abs(TransformerLM(256, d, LAYERS, heads=TF_HEADS).num_params() - target))
+    v = {"transformer": (lambda: TransformerLM(256, tf_d, LAYERS, heads=TF_HEADS), lambda: None),
+         "prismu run mix (K1, 10% K4)": (mix, lambda: None),
+         "prismu K=1 fixed": (P(K=1, K_train=(1, 1)), lambda: None),
+         "prismu K=4 fixed": (P(K=4, K_train=(4, 4)), lambda: None),
+         "prismu K=1 fp32_descent": (P(K=1, K_train=(1, 1), fp32_descent=True), lambda: None),
+         "prismu K=1 no epi": (P(K=1, K_train=(1, 1), epi_window=0), lambda: None),
+         "prismu K=1 no mlp": (P(K=1, K_train=(1, 1), mlp_mult=0.0), lambda: None),
+         "prismu K=1 no conv": (P(K=1, K_train=(1, 1), conv=0), lambda: None),
+         "prismu K=1 no precond": (P(K=1, K_train=(1, 1), precond=False), lambda: None)}
+    for c in (32, 128):
+        v[f"prismu K=1 MEM_CHUNK={c}"] = (P(K=1, K_train=(1, 1)), lambda c=c: setattr(U, "MEM_CHUNK", c))
+    return v
+
+
+if cfg.only:
+    mk, setup = variants()[cfg.only]
+    run(cfg.only, mk, setup)
+    raise SystemExit
+import subprocess, sys
+for name in variants():   # one process each: CUDA-graph pools are not returned to the allocator
+    subprocess.run([sys.executable] + sys.argv + ["--only", name])
 
 # eager profile of one step
 m = P()().to(dev).train()
@@ -77,12 +98,17 @@ opt = torch.optim.AdamW(m.parameters(), lr=1e-3)
 x = torch.randint(0, 256, (cfg.B, cfg.T + 1), device=dev)
 for l in m.layers:
     l.use_compile = False
+ac = lambda: torch.autocast("cuda", dtype=torch.float16, enabled=cfg.amp)
 for _ in range(3):
-    loss = F.cross_entropy(m(x[:, :-1], K=2)["logits"].reshape(-1, 256), x[:, 1:].reshape(-1)); loss.backward()
+    with ac():
+        lg = m(x[:, :-1], K=1)["logits"].float()
+    loss = F.cross_entropy(lg.reshape(-1, 256), x[:, 1:].reshape(-1)); loss.backward()
 from torch.profiler import profile, ProfilerActivity
 with profile(activities=[ProfilerActivity.CUDA]) as prof:
     for _ in range(3):
-        loss = F.cross_entropy(m(x[:, :-1], K=2)["logits"].reshape(-1, 256), x[:, 1:].reshape(-1))
+        with ac():
+            lg = m(x[:, :-1], K=1)["logits"].float()
+        loss = F.cross_entropy(lg.reshape(-1, 256), x[:, 1:].reshape(-1))
         opt.zero_grad(); loss.backward(); opt.step()
     torch.cuda.synchronize()
 print(prof.key_averages().table(sort_by="cuda_time_total", row_limit=25))

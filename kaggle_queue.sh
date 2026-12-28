@@ -66,7 +66,7 @@ case "$1" in
        --mlp 2.6667 --shift_key --solver picard --k_sweep 0,1,2 --epi 512 --layer_kw '{"fp32_descent": true}' \
        --guard 0 --seed 0 ;;
   10) # where the 36M PRISM-U step time goes (vs Transformer): ablations + eager CUDA profile, batch 8 × 512
-     python kaggle_run.py push prof-gpu-36m prof_short.py --device cuda --size 36m --B 8 --T 512 ;;
+     python kaggle_run.py push prof-gpu-36m prof_short.py --device cuda --size 36m --B 8 --T 512 --amp ;;
   7) # 36M, 4× budget (14,400 s): does the gap hold once both are less undertrained?
      L="--device cuda --n_train 90000000 --n_val 100000 --steps 4000 --time_budget 14400 --amp --out results_lm.json"
      python kaggle_run.py push prismu-gpu-36m-cap-4h exp_lm.py $L $B512 --models prismu --lr 0.0012 --d_model 640 \
