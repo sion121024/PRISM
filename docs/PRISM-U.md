@@ -1387,3 +1387,8 @@ lr arrives sooner and the run breaks at step ~600 (loss 2.43 → 4.43 → NaN at
 - The cap is also better on quality at this lr: −0.044 bpc. It stays the default for scale-up.
 - The 4h cap divergence remains unexplained; it is rarer and later. The guarded 4h rerun (`kaggle_queue.sh 11`, now
   with `--diag 1000`) restores and halves lr if it recurs, and logs the trace.
+
+**Long context 4,096 on GPU (`kaggle_queue.sh 9p`, T4, enwik8, context 4,096, 3,000 s, 10.4M params, epi 512 + cap):**
+PRISM-U val **1.3633** bpc at step 20,362 (K sweep: K=0 2.845, **K=1 1.348**, K=2 1.365). The old 4,096 run (1.75M,
+before epi window and cap) gave 1.673 vs Transformer 1.482. The Transformer at the same 10M / 4,096 / 3,000 s
+(`kaggle_queue.sh 9t`) is running; the comparison is added when it finishes.
