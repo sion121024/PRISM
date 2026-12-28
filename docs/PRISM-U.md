@@ -1390,5 +1390,15 @@ lr arrives sooner and the run breaks at step ~600 (loss 2.43 → 4.43 → NaN at
 
 **Long context 4,096 on GPU (`kaggle_queue.sh 9p`, T4, enwik8, context 4,096, 3,000 s, 10.4M params, epi 512 + cap):**
 PRISM-U val **1.3633** bpc at step 20,362 (K sweep: K=0 2.845, **K=1 1.348**, K=2 1.365). The old 4,096 run (1.75M,
-before epi window and cap) gave 1.673 vs Transformer 1.482. The Transformer at the same 10M / 4,096 / 3,000 s
-(`kaggle_queue.sh 9t`) is running; the comparison is added when it finishes.
+before epi window and cap) gave 1.673 vs Transformer 1.482. 
+
+| 10M, context 4,096, 3,000 s T4 | steps | val bpc |
+|---|---|---|
+| **PRISM-U epi 512 + cap** (10.43M) | 20,362 | **1.3633** |
+| Transformer full 4,096 (10.46M) | 9,675 | 1.8280 |
+
+- **PRISM-U wins by 0.465 bpc (−25%) at equal wall time** — the old long-context loss (1.673 vs 1.482) is reversed.
+- PRISM-U does 2.1× more steps in the same time: its cost per token is constant, while full attention over 4,096
+  grows with the context. At equal steps (~9.7K) PRISM-U was already at ~1.46 vs 1.83.
+- Caveat: one seed; the Transformer is still falling slowly (1.850 → 1.828 over the last 600 s) and would need far
+  more time to close the gap. Equal-wall-time is the fair budget here, since compute is what a user pays.
