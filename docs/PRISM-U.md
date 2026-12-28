@@ -1506,6 +1506,10 @@ at 2e-3). Neither model is lr-limited at 2e-3 (differences inside seed noise), s
 dec 104 (0.584M vs 0.580M): seed 0 K=1 **2.039** in 2,203 steps vs 1.961 in 3,246 steps for 2 layers. Worse by 0.08
 (far outside seed noise) and 32% fewer steps; seed 1 skipped. At this size width beats depth; default stays 2 layers.
 
+**Width check (bigger state x, smaller MLP, same size?)** Same 4K CPU setup, d 192 with mlp 2.0 (0.589M) vs d 128 with
+mlp 2.667 (0.580M): seed 0 K=1 1.956 (3,232 steps) vs 1.961 (3,246). A tie; the larger state costs more inference memory,
+so the default stays d 128.
+
 **GDN / Mamba-2 at 4,096 on CPU (not informative):** same 1,200 s setup, two seeds — gdn_mlp (0.59M) 3.198 / 3.160 in
 176 / 173 steps; mamba2 (0.93M) 2.923 / 2.878 in 155 / 153 steps. Their CPU paths are reference implementations
 (fused kernels are GPU-only: fla), ~20× slower per step than PRISM-U's, so this measures implementation speed, not
