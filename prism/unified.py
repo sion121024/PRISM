@@ -86,6 +86,23 @@ def fla_delta_rule(S0, Q, Kk, V, eta, keep, dtype=None):
     return R, hT.transpose(-1, -2)
 
 
+CONV_SHIFT = False   # causal depthwise conv as k shifted multiply-adds (no transposes / cuDNN depthwise call)
+
+
+def _causal_dwconv(conv, h):
+    """y_t = Σ_j w_j h_{t-(k-1)+j} + b, the causal depthwise conv of the sensory buffer. h: [B, T, D]."""
+    T = h.shape[1]
+    if not CONV_SHIFT:
+        return conv(h.transpose(1, 2))[:, :, :T].transpose(1, 2)
+    k = conv.weight.shape[-1]
+    w = conv.weight.squeeze(1).to(h.dtype)                  # [D, k]
+    hp = F.pad(h, (0, 0, k - 1, 0))
+    y = hp[:, k - 1:] * w[:, k - 1]
+    for j in range(k - 1):
+        y = y + hp[:, j:j + T] * w[:, j]
+    return y + conv.bias.to(h.dtype) if conv.bias is not None else y
+
+
 def _sym_norm(G, v, iters: int = 2):
     """‖G‖₂ of a symmetric PSD matrix by power iteration on the persistent vector v (updated in place).
     Matmuls only — capturable in a CUDA graph. Gradient flows through vᵀGv with v held fixed."""
@@ -662,7 +679,7 @@ class EnergyLayer(nn.Module):
         Bsz, T, _ = h_seq.shape
         hn = self.norm_in(h_seq)
         if self.conv is not None:
-            hn = hn + F.silu(self.conv(hn.transpose(1, 2))[:, :, :T].transpose(1, 2))
+            hn = hn + F.silu(_causal_dwconv(self.conv, hn))
         # every map from the layer input is one matmul (same parameters, concatenated at
         # run time): u, Bu, a, η, keep, q|k, v_obs and the readout gate
         mods = [self.u_proj, self.B_proj, self.a_proj, self.eta_proj, self.keep_proj, self.gate_proj]
