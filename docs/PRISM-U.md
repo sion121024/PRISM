@@ -1442,4 +1442,6 @@ a batch only.)
   PRISM-U's does not.
 - Caveat: at batch 1 × 16K both models get few optimizer updates in 20 min, so both are far from converged (PRISM-U 2.26
   here vs 1.95 at 4K). Part of the gap is the Transformer's slower start at few updates; per token seen, the Transformer at
-  16K (8.5M tokens, 3.69) is also behind its own 4K run at fewer tokens (2.7M, 3.10). One seed.
+  16K (8.5M tokens, 3.69) is also behind its own 4K run at fewer tokens (2.7M, 3.10).
+- Seed 1: PRISM-U **2.217** (789 steps) vs Transformer 3.459 (514 steps). A repeat of seed 0 gave 2.269 vs 3.708
+  (run-to-run noise ~0.01). **Two-seed mean: PRISM-U 2.238 vs Transformer 3.577 (−37%).**
