@@ -1410,3 +1410,10 @@ K sweep: K=0 2.950, **K=1 1.2692**, K=2 1.2839. Same K=1 eval as the 3,000 s tab
 1.2768 (−0.6%)** with 37% fewer steps (68.9K vs 108.9K). The lead shrinks from −5.2% at 3,000 s to −0.6% at 4×
 budget: the Transformer gains more from extra compute at a 512 context. One seed, so this is a tie-to-slight-win, not
 a clear win. PRISM-U was still falling slowly (1.2865 → 1.2850 over the last 1,440 s).
+
+**Layer growth with split noise (negative result)** (`exp_grow.py --copy_last --no_preserve --thr 0.08 --steps 3000
+--split_noise n`, CPU, d_model 128, seed 0, one run after the other): noise 0 **1.6379** · 0.1 1.6424 · 1.0 1.6891.
+Unlike memory-head growth, perturbing a copied layer does not help — the copy symmetry is not what costs layer growth
+its ~1.5% vs a fixed final size; larger noise only throws away the copied descent. `split_noise` stays at 0 (off).
+(The noise-0 rerun gives 1.638 vs 1.616 recorded earlier for the same flags — code has changed since; compare within
+a batch only.)
