@@ -12,6 +12,7 @@ K=1. Details and caveats in the sections referenced below.
 |---|---|---|---|---|
 | GPU 10M, context 4,096, 3,000 s | **1.363** | 1.828 | queued (`kaggle_queue.sh 15`) | **PRISM-U −25%** (1 seed) |
 | CPU 0.6M, context 16,384, 1,200 s | **2.238** | 3.577 | — | **PRISM-U −37%** (2 seeds; both far from converged) |
+| CPU 0.6M, context 16,384, 3,600 s | **1.906** | 2.589 | — | **PRISM-U −26%** (−23% at matched steps; seed 0; both still falling) |
 | CPU 0.6M, context 4,096, 1,200 s | **1.954** | 2.019 | — | **PRISM-U −3.2%** (2 seeds) |
 | CPU 0.6M, context 1,024, 1,200 s | **2.030** | 2.132 | — | **PRISM-U −4.8%** (2 seeds) |
 | GPU 36M, context 512, 3,000 s | **1.395** | 1.472 | 1.549 | **PRISM-U −5.2%** (2 seeds) |
@@ -1463,6 +1464,20 @@ a batch only.)
   16K (8.5M tokens, 3.69) is also behind its own 4K run at fewer tokens (2.7M, 3.10).
 - Seed 1: PRISM-U **2.217** (789 steps) vs Transformer 3.459 (514 steps). A repeat of seed 0 gave 2.269 vs 3.708
   (run-to-run noise ~0.01). **Two-seed mean: PRISM-U 2.238 vs Transformer 3.577 (−37%).**
+
+**Long context 16,384, 3× budget (CPU, 3,600 s each, seed 0, run one after the other):**
+
+| | steps | val bpc (mixed K) | val bpc K=1 |
+|---|---|---|---|
+| **PRISM-U epi 512 + cap** (0.58M) | 2,206 | 1.947 | **1.906** |
+| Transformer full 16,384 (0.59M) | 1,348 | 2.589 | — |
+
+- **PRISM-U −26%** (K=1 vs Transformer). The gap narrows from −37% at 1,200 s as both train longer, which confirms that
+  part of the 1,200 s gap was the Transformer's slow start.
+- **Matched steps it still holds:** from the curves, PRISM-U at 1,360 steps is 1.991 and the Transformer at 1,348 steps
+  is 2.589, which is −23% per optimizer update, not only from PRISM-U's faster steps (2,206 vs 1,348 in the same time).
+- Both are still falling (last-third drop: PRISM-U ~0.02, Transformer ~0.04), so the converged gap is unknown and is
+  likely smaller than this.
 
 **GDN / Mamba-2 at 4,096 on CPU (not informative):** same 1,200 s setup, two seeds — gdn_mlp (0.59M) 3.198 / 3.160 in
 176 / 173 steps; mamba2 (0.93M) 2.923 / 2.878 in 155 / 153 steps. Their CPU paths are reference implementations
