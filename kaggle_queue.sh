@@ -88,6 +88,10 @@ case "$1" in
      done ;;
   10) # where the 36M PRISM-U step time goes (vs Transformer): ablations + eager CUDA profile, batch 8 × 512
      python kaggle_run.py push prof-gpu-36m prof_short.py --device cuda --size 36m --B 8 --T 512 --amp ;;
+  19) # seed 1 of queue 17 (K=2 deep tail, new GPU default): confirm the −0.007…−0.013 gain over the K=4 tail
+     python kaggle_run.py push prismu-gpu-36m-cap-k2tail-s1 exp_lm.py $COMMON $B512 --models prismu --lr 0.0012 --d_model 640 \
+       --layers 6 --d 384 --emb 192 --heads 12 --d_head 32 --dec_hidden 576 --K 2 --K_lo 1 --K_hi_prob 0.1 \
+       --mlp 2.6667 --shift_key --solver picard --k_sweep 0,1,2 --epi 512 --layer_kw '{"precond": "cap"}' --seed 1 ;;
   18) # probe from the queue 10 profile: the episodic SDPA showed up as an fp32 kernel (fmha_cutlass*_f32, 11% of CUDA
      # time) although EPI_FP16 is on; print the dtype that reaches SDPA, and re-time CONV_SHIFT and the K mixes with
      # both CUDA graphs warmed (the profile's "run mix" 745 ms timed a K=4 graph capture)
