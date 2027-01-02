@@ -106,6 +106,11 @@ case "$1" in
      python kaggle_run.py push prismu-gpu-36m-cap-k1only exp_lm.py $COMMON $B512 --models prismu --lr 0.0012 --d_model 640 \
        --layers 6 --d 384 --emb 192 --heads 12 --d_head 32 --dec_hidden 576 --K 1 --K_lo 1 --K_hi_prob 0 \
        --mlp 2.6667 --shift_key --solver picard --k_sweep 0,1,2 --epi 512 --layer_kw '{"precond": "cap"}' --seed 0 ;;
+  17) # cheaper deep tail: K=2 (not 4) on 10% of steps. Queue 16 showed K=1-only gains steps (+16%) but breaks deeper K;
+     # this keeps the dual clock safe at ~half the tail cost. Same as 6 / 16 otherwise (seed 0, 36M, 512, 3,000 s).
+     python kaggle_run.py push prismu-gpu-36m-cap-k2tail exp_lm.py $COMMON $B512 --models prismu --lr 0.0012 --d_model 640 \
+       --layers 6 --d 384 --emb 192 --heads 12 --d_head 32 --dec_hidden 576 --K 2 --K_lo 1 --K_hi_prob 0.1 \
+       --mlp 2.6667 --shift_key --solver picard --k_sweep 0,1,2 --epi 512 --layer_kw '{"precond": "cap"}' --seed 0 ;;
   15) # long context 4,096 vs the SSM class on GPU (fla kernels), 10M, same budget as 9: Mamba-2 (10.48M; d 384 so expand·d divides the 64-wide heads) and GDN (10.3M)
      B4K="--block 4096 --batch_size 1 --eval_bs 1"
      python kaggle_run.py push mamba2-gpu-ctx4k exp_lm.py $COMMON $B4K --models mamba2 --lr 0.002 \
