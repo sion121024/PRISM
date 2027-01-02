@@ -1430,6 +1430,9 @@ before epi window and cap) gave 1.673 vs Transformer 1.482.
   0.108 bpc (−7.3%)**, also at matched steps (GDN 1.4756 at 19,838 vs PRISM-U 1.3633 at 20,362). GDN is the closest
   relative (the same gated delta rule is PRISM-U's fast memory S); the difference is the energy descent on x, the
   episodic window and the readout. One seed.
+- **Seed 1 reproduces the 4,096 result (`kaggle_queue.sh 20`):** PRISM-U 1.3710 in 19,932 steps (K=1 1.3554),
+  against seed 0 1.3633 (K=1 1.3482). Two-seed mean **1.367**, still 0.10 below GDN seed 0, 0.15 below Mamba-2 and
+  0.46 below the Transformer. GDN seed 1 (`kaggle_queue.sh 21`) is queued.
 - **vs Mamba-2 (same queue, 10.48M, fla SSD kernel):** 1.5165 in 18,504 steps. **PRISM-U wins by 0.153 bpc (−10%)**,
   with 10% more steps in the same time. Ranking at context 4,096, equal params and wall time: **PRISM-U 1.363 < GDN
   1.471 < Mamba-2 1.517 < Transformer 1.828.** (A first Mamba-2 push crashed on a config bug, d 368 with 64-wide heads;
