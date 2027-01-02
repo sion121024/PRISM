@@ -10,7 +10,7 @@ K=1. Details and caveats in the sections referenced below.
 
 | Setting | PRISM-U | Transformer | Mamba-2 | Verdict |
 |---|---|---|---|---|
-| GPU 10M, context 4,096, 3,000 s | **1.363** | 1.828 | GDN 1.471 (Mamba-2 running) | **PRISM-U −25% vs Transformer, −7.3% vs GDN** (1 seed) |
+| GPU 10M, context 4,096, 3,000 s | **1.363** | 1.828 | 1.517 (GDN 1.471) | **PRISM-U −25% vs Transformer, −10% vs Mamba-2, −7.3% vs GDN** (1 seed) |
 | CPU 0.6M, context 16,384, 1,200 s | **2.238** | 3.577 | — | **PRISM-U −37%** (2 seeds; both far from converged) |
 | CPU 0.6M, context 16,384, 3,600 s | **1.906** | 2.589 | — | **PRISM-U −26%** (−23% at matched steps; seed 0; both still falling) |
 | CPU 0.6M, context 4,096, 1,200 s | **1.954** | 2.019 | — | **PRISM-U −3.2%** (2 seeds) |
@@ -20,7 +20,7 @@ K=1. Details and caveats in the sections referenced below.
 | Inference cost / token at 1M context (36M) | — | — | — | PRISM-U 177× less compute, 3,620× less memory (analytic) |
 
 Open: GPU training step at 512 is ~1.85× slower than the Transformer's (AMP, CUDA graphs); the lead at 512 shrinks
-with more compute; fair Mamba-2 / GDN long-context runs are queued for when the GPU quota resets.
+with more compute; at context 4,096 PRISM-U now leads Transformer, GDN and Mamba-2 (one seed each).
 
 ## 1. 철학을 글자 그대로
 
@@ -1417,6 +1417,7 @@ before epi window and cap) gave 1.673 vs Transformer 1.482.
 | **PRISM-U epi 512 + cap** (10.43M) | 20,362 | **1.3633** |
 | Transformer full 4,096 (10.46M) | 9,675 | 1.8280 |
 | Gated DeltaNet + SwiGLU (10.32M, fla kernels) | 22,041 | 1.4712 |
+| Mamba-2 SSD (10.48M, d 384 × 11, fla kernels) | 18,504 | 1.5165 |
 
 - **PRISM-U wins by 0.465 bpc (−25%) at equal wall time** — the old long-context loss (1.673 vs 1.482) is reversed.
 - PRISM-U does 2.1× more steps in the same time: its cost per token is constant, while full attention over 4,096
@@ -1428,7 +1429,11 @@ before epi window and cap) gave 1.673 vs Transformer 1.482.
   it is as fast per step as PRISM-U here (PRISM-U 20,362) and far ahead of the Transformer. **PRISM-U still wins by
   0.108 bpc (−7.3%)**, also at matched steps (GDN 1.4756 at 19,838 vs PRISM-U 1.3633 at 20,362). GDN is the closest
   relative (the same gated delta rule is PRISM-U's fast memory S); the difference is the energy descent on x, the
-  episodic window and the readout. One seed. Mamba-2 (10.48M) is running.
+  episodic window and the readout. One seed.
+- **vs Mamba-2 (same queue, 10.48M, fla SSD kernel):** 1.5165 in 18,504 steps. **PRISM-U wins by 0.153 bpc (−10%)**,
+  with 10% more steps in the same time. Ranking at context 4,096, equal params and wall time: **PRISM-U 1.363 < GDN
+  1.471 < Mamba-2 1.517 < Transformer 1.828.** (A first Mamba-2 push crashed on a config bug, d 368 with 64-wide heads;
+  the rerun uses d 384, and the layer now asserts the shape.)
 
 **Guarded 4h rerun result (`kaggle_queue.sh 11`, 36.36M, 14,400 s, seed 0):** finished cleanly — **zero guard
 restores**, no NaN; the blow-up did not recur (consistent with the stochastic-event reading of trace pair 14).
