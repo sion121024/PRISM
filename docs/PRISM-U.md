@@ -15,7 +15,7 @@ K=1. Details and caveats in the sections referenced below.
 | CPU 0.6M, context 16,384, 3,600 s | **1.906** | 2.589 | — | **PRISM-U −26%** (−23% at matched steps; seed 0; both still falling) |
 | CPU 0.6M, context 4,096, 1,200 s | **1.954** | 2.019 | — | **PRISM-U −3.2%** (2 seeds) |
 | CPU 0.6M, context 1,024, 1,200 s | **2.030** | 2.132 | — | **PRISM-U −4.8%** (2 seeds) |
-| GPU 36M, context 512, 3,000 s | **1.395** | 1.472 | 1.549 | **PRISM-U −5.2%** (2 seeds) |
+| GPU 36M, context 512, 3,000 s | **1.387** | 1.472 | 1.549 | **PRISM-U −5.8%** vs Transformer, −10.5% vs Mamba-2 (2 seeds, K=2 deep tail) |
 | GPU 36M, context 512, 14,400 s | **1.269** | 1.277 | — | tie (−0.6%, 1 seed) |
 | Inference cost / token at 1M context (36M) | — | — | — | PRISM-U 177× less compute, 3,620× less memory (analytic) |
 
@@ -1552,11 +1552,13 @@ only `--K 1 --K_hi_prob 0`:
   |---|---|---|---|---|
   | mixed, K=4 tail (default so far), seed 0 / seed 1 | 12,257 / 13,004 | 2.78 / 2.81 | 1.4017 / 1.3891 | 1.4223 / 1.4100 |
   | K=1 only | 14,200 | 4.30 | 1.3839 | **2.0934** (breaks) |
-  | **mixed, K=2 tail** | 13,542 | 2.53 | **1.3883** | **1.3984** |
+  | **mixed, K=2 tail**, seed 0 / seed 1 | 13,542 / 13,787 | 2.53 / 2.52 | **1.3883 / 1.3848** | **1.3984 / 1.3967** |
 
   The K=2 tail is as good as K=1-only at K=1 (+0.004). It is better than the K=4 tail: −0.013 vs the same seed,
   −0.007 vs the two-seed mean. It also degrades least when the model thinks longer: +0.010 at K=2, against +0.021 for
-  the K=4 tail and +0.71 for K=1-only. It even has the best K=0 guess. One seed. **The K=2 tail (`--K 2 --K_lo 1
+  the K=4 tail and +0.71 for K=1-only. It even has the best K=0 guess. **Seed 1 reproduces it** (`kaggle_queue.sh 19`):
+  the two-seed mean is **1.3866 at K=1 vs 1.3954** for the K=4 tail (−0.009, both seeds better), and K=2 stays safe
+  (+0.012). **The K=2 tail (`--K 2 --K_lo 1
   --K_hi_prob 0.1`) becomes the GPU scale-up default**: 10% more steps, with the dual clock intact.
 
 **Ablation: more deep steps (K=4 on 30% of steps instead of 10%)?** Same 4K CPU setup, `--K_hi_prob 0.3`: seed 0
