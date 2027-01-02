@@ -1451,11 +1451,27 @@ before epi window and cap) gave 1.673 vs Transformer 1.482.
 - The gap is 1.82× at K=1. The energy descent itself is cheap (22 ms per sweep). Most of the extra time is the
   per-layer fast memory (fla delta rule), the MLP and the episodic read, which the Transformer replaces with one
   attention.
-- The eager CUDA profile has an fp32 memory-efficient attention kernel (`fmha_cutlass*_f32`) at 11% of CUDA time.
-  The episodic read should run in fp16 (`EPI_FP16`), so the fp32 kernel is a suspected bug. `kaggle_queue.sh 18`
-  prints the dtype that reaches SDPA.
-- "run mix" timed 745 ms in the profile because a K=4 graph was captured inside the timed window. In the real run
-  the mix cost 245 ms/step (12,257 steps in 3,000 s) vs 211 for K=1-only. Queue 18 re-times it with both graphs warm.
+- The eager CUDA profile shows `fmha_cutlass*_f32` kernels at 11% of CUDA time. I suspected an fp32 episodic read,
+  but the probe (`kaggle_queue.sh 18`, torch 2.11) shows **fp16 q/k/v reaching SDPA in all 6 layers**. On sm75 the
+  memory-efficient kernel for fp16 inputs carries the f32 name (fp32 accumulator). No bug. Forcing fp32 costs
+  +15 ms/step (235 vs 220), so `EPI_FP16` is doing its job.
+- Warmed re-timing (both CUDA graphs captured before the clock starts):
+
+  | variant | ms/step |
+  |---|---|
+  | K=1 | 220.5 |
+  | K=1 + CONV_SHIFT | 219.9 (no gain: stays off) |
+  | mix, K=4 tail 10% | 224.2 |
+  | **mix, K=2 tail 10%** | **212.0** (≈ K=1, within noise) |
+  | K=1, episodic read fp32 | 235.4 |
+
+  The K=2 tail costs nothing measurable per step. In the 3,000 s runs the K=4 mix made 18% fewer steps than K=1-only,
+  more than the 2% warmed difference. The rest is probably the first capture of each graph and eval pauses, not the
+  steady step.
+- The honest state of the GPU speed gap at 512: **~1.8× per step** (212 vs 118 ms). It is spread over the
+  per-layer fast memory, the MLP and the episodic read, and no single fix closes it. The step-count disadvantage is
+  already inside every equal-wall-time result on the scoreboard: PRISM-U wins at 4,096 and ties or wins at 512
+  despite it.
 
 **Guarded 4h rerun result (`kaggle_queue.sh 11`, 36.36M, 14,400 s, seed 0):** finished cleanly — **zero guard
 restores**, no NaN; the blow-up did not recur (consistent with the stochastic-event reading of trace pair 14).
