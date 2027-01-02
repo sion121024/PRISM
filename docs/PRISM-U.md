@@ -1502,7 +1502,12 @@ only `--K 1 --K_hi_prob 0`:
 - Tie at K=1 (difference 0.001, inside seed noise ~0.015), and the K=4 tail costs no measurable steps here.
 - Dropping the tail breaks the dual clock: a model trained only at K=1 gets *worse* when it thinks longer (+0.36…0.50
   bpc at K=2). The occasional deep step is what keeps "more inner-clock time is safe". **Default stays mixed.**
-  Queue 16 (same ablation at 36M on GPU, where a K=4 step costs more wall-clock) stays queued at low priority.
+- **GPU check at 36M (`kaggle_queue.sh 16`, context 512, 3,000 s T4, seed 0):** K=1-only reaches **1.3839** in
+  14,200 steps vs mixed 1.4017 in 12,257 steps (same seed): −0.018 bpc, with 16% more steps because the K=4 steps
+  are dearer on GPU. The gain is about one seed-spread (mixed seeds differ by 0.013), so it is a small, unconfirmed
+  win. The dual clock breaks again: K=2 eval gives **2.093** (mixed: ≈ K=1). **Default stays mixed**; K=1-only is a
+  throughput option when only the fast clock will ever be used. Better fix to try: keep the deep tail but make it
+  cheaper (K=2 instead of K=4 on 10% of steps).
 
 **Ablation: more deep steps (K=4 on 30% of steps instead of 10%)?** Same 4K CPU setup, `--K_hi_prob 0.3`: seed 0
 K=1/2/4 = 1.973 / 1.980 / 1.980 (3,134 steps), seed 1 1.978 / 1.991 / 1.992 (3,091 steps); mean at K=1 **1.976 vs
