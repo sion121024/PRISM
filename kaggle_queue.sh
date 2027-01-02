@@ -88,6 +88,13 @@ case "$1" in
      done ;;
   10) # where the 36M PRISM-U step time goes (vs Transformer): ablations + eager CUDA profile, batch 8 × 512
      python kaggle_run.py push prof-gpu-36m prof_short.py --device cuda --size 36m --B 8 --T 512 --amp ;;
+  20) # seed 1 of the 4,096-context headline (PRISM-U 1.363 vs GDN 1.471 / Mamba-2 1.517 / Transformer 1.828, seed 0)
+     B4K="--block 4096 --batch_size 1 --eval_bs 1"
+     python kaggle_run.py push prismu-gpu-ctx4k-s1 exp_lm.py $COMMON $B4K $PRISM --epi 512 --layer_kw '{"precond": "cap"}' --seed 1 ;;
+  21) # seed 1 of the strongest 4,096 baseline (GDN)
+     B4K="--block 4096 --batch_size 1 --eval_bs 1"
+     python kaggle_run.py push gdn-gpu-ctx4k-s1 exp_lm.py $COMMON $B4K --models gdn_mlp --lr 0.002 \
+       --d_model 384 --layers 9 --heads 12 --d_head 32 --seed 1 ;;
   19) # seed 1 of queue 17 (K=2 deep tail, new GPU default): confirm the −0.007…−0.013 gain over the K=4 tail
      python kaggle_run.py push prismu-gpu-36m-cap-k2tail-s1 exp_lm.py $COMMON $B512 --models prismu --lr 0.0012 --d_model 640 \
        --layers 6 --d 384 --emb 192 --heads 12 --d_head 32 --dec_hidden 576 --K 2 --K_lo 1 --K_hi_prob 0.1 \
