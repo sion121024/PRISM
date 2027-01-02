@@ -224,6 +224,7 @@ class Mamba2Layer(nn.Module):
     def __init__(self, d_model, d_state=64, headdim=64, expand=2, d_conv=4):
         super().__init__()
         self.di, self.N, self.P = expand * d_model, d_state, headdim
+        assert self.di % headdim == 0, f"Mamba-2: expand*d_model={self.di} must be divisible by headdim={headdim}"
         self.H = self.di // headdim
         self.norm = nn.LayerNorm(d_model)
         self.in_proj = nn.Linear(d_model, 2 * self.di + 2 * d_state + self.H, bias=False)

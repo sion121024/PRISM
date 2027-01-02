@@ -106,10 +106,10 @@ case "$1" in
      python kaggle_run.py push prismu-gpu-36m-cap-k1only exp_lm.py $COMMON $B512 --models prismu --lr 0.0012 --d_model 640 \
        --layers 6 --d 384 --emb 192 --heads 12 --d_head 32 --dec_hidden 576 --K 1 --K_lo 1 --K_hi_prob 0 \
        --mlp 2.6667 --shift_key --solver picard --k_sweep 0,1,2 --epi 512 --layer_kw '{"precond": "cap"}' --seed 0 ;;
-  15) # long context 4,096 vs the SSM class on GPU (fla kernels), 10M, same budget as 9: Mamba-2 (10.5M) and GDN (10.3M)
+  15) # long context 4,096 vs the SSM class on GPU (fla kernels), 10M, same budget as 9: Mamba-2 (10.48M; d 384 so expand·d divides the 64-wide heads) and GDN (10.3M)
      B4K="--block 4096 --batch_size 1 --eval_bs 1"
      python kaggle_run.py push mamba2-gpu-ctx4k exp_lm.py $COMMON $B4K --models mamba2 --lr 0.002 \
-       --m2_d 368 --m2_layers 12 --m2_state 64 --seed 0
+       --m2_d 384 --m2_layers 11 --m2_state 64 --seed 0
      python kaggle_run.py push gdn-gpu-ctx4k exp_lm.py $COMMON $B4K --models gdn_mlp --lr 0.002 \
        --d_model 384 --layers 9 --heads 12 --d_head 32 --seed 0 ;;
   *) echo "usage: $0 1|2|3|4|5|6|7|8"; exit 1 ;;
