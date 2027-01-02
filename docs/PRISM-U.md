@@ -1435,6 +1435,10 @@ before epi window and cap) gave 1.673 vs Transformer 1.482.
   0.46 below the Transformer. GDN seed 1 (`kaggle_queue.sh 21`): 1.4630 in 23,276 steps,
   so GDN's two-seed mean is 1.467. PRISM-U 1.367 vs GDN 1.467 is **−6.8%** on two seeds each; the seed-to-seed
   spread (≤0.008 for both) is a tenth of the gap.
+- **K=2 deep tail at 4,096 (`kaggle_queue.sh 22`, seed 0):** 1.3543 in 20,799 steps (K=0 2.548, K=1 **1.3439**,
+  K=2 1.3543), against the K=4 tail's 1.3633 / 1.3710 (K=1 1.3482 / 1.3554) in 20,362 / 19,932 steps. Better on the
+  reported number by 0.009 and at K=1 by 0.004, with K=2 still under K=0 by 1.19, so the dual clock holds. Same
+  direction as at 36M / 512; seed 1 (`kaggle_queue.sh 24`) decides whether it becomes the 4,096 default.
 - **vs Mamba-2 (same queue, 10.48M, fla SSD kernel):** 1.5165 in 18,504 steps. **PRISM-U wins by 0.153 bpc (−10%)**,
   with 10% more steps in the same time. Ranking at context 4,096, equal params and wall time: **PRISM-U 1.363 < GDN
   1.471 < Mamba-2 1.517 < Transformer 1.828.** (A first Mamba-2 push crashed on a config bug, d 368 with 64-wide heads;
