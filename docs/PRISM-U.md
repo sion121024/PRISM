@@ -1435,6 +1435,28 @@ before epi window and cap) gave 1.673 vs Transformer 1.482.
   1.471 < Mamba-2 1.517 < Transformer 1.828.** (A first Mamba-2 push crashed on a config bug, d 368 with 64-wide heads;
   the rerun uses d 384, and the layer now asserts the shape.)
 
+**Where the 36M step time goes on GPU (`kaggle_queue.sh 10`, T4, batch 8 × 512, fp16, CUDA graphs):**
+
+| variant | ms/step | saved vs K=1 |
+|---|---|---|
+| Transformer (35.9M) | 118.5 | — |
+| PRISM-U K=1 | 215.9 | — |
+| PRISM-U K=4 | 281.9 | −66 (3 extra sweeps ≈ 22 ms each) |
+| K=1 without SwiGLU MLP | 164.7 | 51 |
+| K=1 without episodic window | 202.6 | 13 |
+| K=1 without conv | 204.9 | 11 |
+| K=1 without precond cap | 212.4 | 3.5 |
+| K=1, delta-rule chunk 32 / 128 | 215.8 / 219.4 | 0 (64 is right) |
+
+- The gap is 1.82× at K=1. The energy descent itself is cheap (22 ms per sweep). Most of the extra time is the
+  per-layer fast memory (fla delta rule), the MLP and the episodic read, which the Transformer replaces with one
+  attention.
+- The eager CUDA profile has an fp32 memory-efficient attention kernel (`fmha_cutlass*_f32`) at 11% of CUDA time.
+  The episodic read should run in fp16 (`EPI_FP16`), so the fp32 kernel is a suspected bug. `kaggle_queue.sh 18`
+  prints the dtype that reaches SDPA.
+- "run mix" timed 745 ms in the profile because a K=4 graph was captured inside the timed window. In the real run
+  the mix cost 245 ms/step (12,257 steps in 3,000 s) vs 211 for K=1-only. Queue 18 re-times it with both graphs warm.
+
 **Guarded 4h rerun result (`kaggle_queue.sh 11`, 36.36M, 14,400 s, seed 0):** finished cleanly — **zero guard
 restores**, no NaN; the blow-up did not recur (consistent with the stochastic-event reading of trace pair 14).
 K sweep: K=0 2.950, **K=1 1.2692**, K=2 1.2839. Same K=1 eval as the 3,000 s table: **PRISM-U 1.2692 vs Transformer
