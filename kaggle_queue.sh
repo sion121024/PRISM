@@ -91,6 +91,10 @@ case "$1" in
   20) # seed 1 of the 4,096-context headline (PRISM-U 1.363 vs GDN 1.471 / Mamba-2 1.517 / Transformer 1.828, seed 0)
      B4K="--block 4096 --batch_size 1 --eval_bs 1"
      python kaggle_run.py push prismu-gpu-ctx4k-s1 exp_lm.py $COMMON $B4K $PRISM --epi 512 --layer_kw '{"precond": "cap"}' --seed 1 ;;
+  22) # the K=2 deep tail (36M / 512 default since queues 17 / 19) at context 4,096, seed 0: compare with 1.3633
+     B4K="--block 4096 --batch_size 1 --eval_bs 1"
+     P2="${PRISM/--K 4 /--K 2 }"
+     python kaggle_run.py push prismu-gpu-ctx4k-k2tail exp_lm.py $COMMON $B4K $P2 --epi 512 --layer_kw '{"precond": "cap"}' --seed 0 ;;
   21) # seed 1 of the strongest 4,096 baseline (GDN)
      B4K="--block 4096 --batch_size 1 --eval_bs 1"
      python kaggle_run.py push gdn-gpu-ctx4k-s1 exp_lm.py $COMMON $B4K --models gdn_mlp --lr 0.002 \
