@@ -1530,6 +1530,18 @@ only `--K 1 --K_hi_prob 0`:
   win. The dual clock breaks again: K=2 eval gives **2.093** (mixed: ≈ K=1). **Default stays mixed**; K=1-only is a
   throughput option when only the fast clock will ever be used. Better fix to try: keep the deep tail but make it
   cheaper (K=2 instead of K=4 on 10% of steps).
+- **Cheaper deep tail (`kaggle_queue.sh 17`, K=2 on 10% of steps, same seed 0 / 36M / 512 / 3,000 s):**
+
+  | training | steps | K=0 | **K=1** | K=2 (deeper) |
+  |---|---|---|---|---|
+  | mixed, K=4 tail (default so far), seed 0 / seed 1 | 12,257 / 13,004 | 2.78 / 2.81 | 1.4017 / 1.3891 | 1.4223 / 1.4100 |
+  | K=1 only | 14,200 | 4.30 | 1.3839 | **2.0934** (breaks) |
+  | **mixed, K=2 tail** | 13,542 | 2.53 | **1.3883** | **1.3984** |
+
+  The K=2 tail is as good as K=1-only at K=1 (+0.004). It is better than the K=4 tail: −0.013 vs the same seed,
+  −0.007 vs the two-seed mean. It also degrades least when the model thinks longer: +0.010 at K=2, against +0.021 for
+  the K=4 tail and +0.71 for K=1-only. It even has the best K=0 guess. One seed. **The K=2 tail (`--K 2 --K_lo 1
+  --K_hi_prob 0.1`) becomes the GPU scale-up default**: 10% more steps, with the dual clock intact.
 
 **Ablation: more deep steps (K=4 on 30% of steps instead of 10%)?** Same 4K CPU setup, `--K_hi_prob 0.3`: seed 0
 K=1/2/4 = 1.973 / 1.980 / 1.980 (3,134 steps), seed 1 1.978 / 1.991 / 1.992 (3,091 steps); mean at K=1 **1.976 vs
