@@ -10,7 +10,7 @@ K=1. Details and caveats in the sections referenced below.
 
 | Setting | PRISM-U | Transformer | Mamba-2 | Verdict |
 |---|---|---|---|---|
-| GPU 10M, context 4,096, 3,000 s | **1.363** | 1.828 | queued (`kaggle_queue.sh 15`) | **PRISM-U −25%** (1 seed) |
+| GPU 10M, context 4,096, 3,000 s | **1.363** | 1.828 | GDN 1.471 (Mamba-2 running) | **PRISM-U −25% vs Transformer, −7.3% vs GDN** (1 seed) |
 | CPU 0.6M, context 16,384, 1,200 s | **2.238** | 3.577 | — | **PRISM-U −37%** (2 seeds; both far from converged) |
 | CPU 0.6M, context 16,384, 3,600 s | **1.906** | 2.589 | — | **PRISM-U −26%** (−23% at matched steps; seed 0; both still falling) |
 | CPU 0.6M, context 4,096, 1,200 s | **1.954** | 2.019 | — | **PRISM-U −3.2%** (2 seeds) |
@@ -1416,12 +1416,19 @@ before epi window and cap) gave 1.673 vs Transformer 1.482.
 |---|---|---|
 | **PRISM-U epi 512 + cap** (10.43M) | 20,362 | **1.3633** |
 | Transformer full 4,096 (10.46M) | 9,675 | 1.8280 |
+| Gated DeltaNet + SwiGLU (10.32M, fla kernels) | 22,041 | 1.4712 |
 
 - **PRISM-U wins by 0.465 bpc (−25%) at equal wall time** — the old long-context loss (1.673 vs 1.482) is reversed.
 - PRISM-U does 2.1× more steps in the same time: its cost per token is constant, while full attention over 4,096
   grows with the context. At equal steps (~9.7K) PRISM-U was already at ~1.46 vs 1.83.
 - Caveat: one seed; the Transformer is still falling slowly (1.850 → 1.828 over the last 600 s) and would need far
   more time to close the gap. Equal-wall-time is the fair budget here, since compute is what a user pays.
+
+- **vs Gated DeltaNet (`kaggle_queue.sh 15`, same budget, fla fused kernels):** GDN reaches 1.4712 in 22,041 steps, so
+  it is as fast per step as PRISM-U here (PRISM-U 20,362) and far ahead of the Transformer. **PRISM-U still wins by
+  0.108 bpc (−7.3%)**, also at matched steps (GDN 1.4756 at 19,838 vs PRISM-U 1.3633 at 20,362). GDN is the closest
+  relative (the same gated delta rule is PRISM-U's fast memory S); the difference is the energy descent on x, the
+  episodic window and the readout. One seed. Mamba-2 (10.48M) is running.
 
 **Guarded 4h rerun result (`kaggle_queue.sh 11`, 36.36M, 14,400 s, seed 0):** finished cleanly — **zero guard
 restores**, no NaN; the blow-up did not recur (consistent with the stochastic-event reading of trace pair 14).
