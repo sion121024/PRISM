@@ -95,6 +95,11 @@ case "$1" in
      B4K="--block 4096 --batch_size 1 --eval_bs 1"
      P2="${PRISM/--K 4 /--K 2 }"
      python kaggle_run.py push prismu-gpu-ctx4k-k2tail exp_lm.py $COMMON $B4K $P2 --epi 512 --layer_kw '{"precond": "cap"}' --seed 0 ;;
+  23) # 36M 4h tie-break (queue 11: PRISM-U 1.2692 vs Transformer 1.2768): same run with the K=2 deep tail
+     python kaggle_run.py push prismu-gpu-36m-4h-k2tail exp_lm.py $COMMON $B512 --time_budget 14400 --models prismu \
+       --lr 0.0012 --d_model 640 --layers 6 --d 384 --emb 192 --heads 12 --d_head 32 --dec_hidden 576 --K 2 --K_lo 1 \
+       --K_hi_prob 0.1 --mlp 2.6667 --shift_key --solver picard --k_sweep 0,1,2 --epi 512 \
+       --layer_kw '{"precond": "cap"}' --guard 500 --diag 1000 --seed 0 ;;
   21) # seed 1 of the strongest 4,096 baseline (GDN)
      B4K="--block 4096 --batch_size 1 --eval_bs 1"
      python kaggle_run.py push gdn-gpu-ctx4k-s1 exp_lm.py $COMMON $B4K --models gdn_mlp --lr 0.002 \
